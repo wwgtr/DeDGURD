@@ -63,26 +63,7 @@ object Blocklist {
         return host
     }
 
-    /** يرجع true إذا النطاق أو أي نطاق أب إله محظور. */
-    fun isBlocked(domain: String): Boolean {
-        val d = domain.lowercase().trimEnd('.')
-        if (matches(d, Prefs.allowDomains())) return false
-        if (matches(d, Prefs.customDomains())) return true
-        if (!Prefs.adBlock) return false
-        return matches(d, domains)
-    }
-
-    private fun matches(d: String, set: Set<String>): Boolean {
-        if (set.isEmpty()) return false
-        var cur = d
-        while (true) {
-            if (cur in set) return true
-            val i = cur.indexOf('.')
-            if (i < 0 || i == cur.length - 1) return false
-            cur = cur.substring(i + 1)
-            if ('.' !in cur) return false
-        }
-    }
+    fun contains(domain: String): Boolean = Rules.match(domain, domains)
 
     /** تنزيل القائمة. يرجع عدد النطاقات أو يرمي خطأ. */
     suspend fun download(): Int = withContext(Dispatchers.IO) {

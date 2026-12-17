@@ -46,6 +46,10 @@
         </service>
 
         <receiver
+            android:name=".vpn.ActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".vpn.BootReceiver"
             android:exported="true">
             <intent-filter>

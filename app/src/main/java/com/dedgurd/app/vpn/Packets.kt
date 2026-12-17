@@ -1,117 +1,201 @@
 package com.dedgurd.app.vpn
 
+import java.net.Inet4Address
 import java.net.InetAddress
 
-/** تحليل وبناء حزم IP/UDP/DNS الضرورية. */
+/** تحليل وبناء حزم IPv4/IPv6 و TCP/UDP. */
 object Packets {
-    const val PROTO_TCP = 6
-    const val PROTO_UDP = 17
+    const val TCP = 6
+    const val UDP = 17
+    const val FIN = 0x01
+    const val SYN = 0x02
+    const val RST = 0x04
+    const val PSH = 0x08
+    const val ACK = 0x10
 
-    class Parsed(
-        val version: Int, val proto: Int,
-        val src: InetAddress, val dst: InetAddress,
-        val srcPort: Int, val dstPort: Int,
-        val payloadOff: Int, val payloadLen: Int
-    )
+    class Ip(val ver: Int, val proto: Int, val src: InetAddress, val dst: InetAddress, val hdrLen: Int, val end: Int)
 
-    fun parse(b: ByteArray, len: Int): Parsed? {
+    class Tcp(
+        val srcPort: Int, val dstPort: Int, val seq: Int, val ack: Int, val flags: Int,
+        val window: Int, val dataOff: Int, val dataLen: Int, val mss: Int
+    ) {
+        fun has(f: Int) = flags and f != 0
+    }
+
+    class Udp(val srcPort: Int, val dstPort: Int, val dataOff: Int, val dataLen: Int)
+
+    fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+    fun u32(b: ByteArray, o: Int) = (u16(b, o) shl 16) or u16(b, o + 2)
+    private fun p16(b: ByteArray, o: Int, v: Int) { b[o] = (v ushr 8).toByte(); b[o + 1] = v.toByte() }
+    private fun p32(b: ByteArray, o: Int, v: Int) { p16(b, o, v ushr 16); p16(b, o + 2, v) }
+
+    fun parseIp(b: ByteArray, len: Int): Ip? {
         if (len < 20) return null
-        val ver = (b[0].toInt() ushr 4) and 0xF
-        return when (ver) {
+        when ((b[0].toInt() ushr 4) and 0xF) {
             4 -> {
                 val ihl = (b[0].toInt() and 0xF) * 4
-                if (ihl < 20 || len < ihl) return null
-                val proto = b[9].toInt() and 0xFF
-                val src = InetAddress.getByAddress(b.copyOfRange(12, 16))
-                val dst = InetAddress.getByAddress(b.copyOfRange(16, 20))
-                transport(4, proto, src, dst, b, ihl, len)
+                val total = minOf(u16(b, 2), len)
+                if (ihl < 20 || total < ihl) return null
+                // نتجاهل الأجزاء المقطعة (fragments) غير الأولى
+                if ((u16(b, 6) and 0x1FFF) != 0) return null
+                return Ip(4, b[9].toInt() and 0xFF,
+                    InetAddress.getByAddress(b.copyOfRange(12, 16)),
+                    InetAddress.getByAddress(b.copyOfRange(16, 20)), ihl, total)
             }
             6 -> {
                 if (len < 40) return null
-                val proto = b[6].toInt() and 0xFF   // نتجاهل extension headers (نادرة)
-                val src = InetAddress.getByAddress(b.copyOfRange(8, 24))
-                val dst = InetAddress.getByAddress(b.copyOfRange(24, 40))
-                transport(6, proto, src, dst, b, 40, len)
+                val end = minOf(40 + u16(b, 4), len)
+                var next = b[6].toInt() and 0xFF
+                var off = 40
+                // تخطي extension headers الشائعة
+                var guard = 0
+                while ((next == 0 || next == 43 || next == 60) && off + 8 <= end && guard++ < 8) {
+                    next = b[off].toInt() and 0xFF
+                    off += (b[off + 1].toInt() and 0xFF) * 8 + 8
+                }
+                if (next == 44 || off > end) return null
+                return Ip(6, next,
+                    InetAddress.getByAddress(b.copyOfRange(8, 24)),
+                    InetAddress.getByAddress(b.copyOfRange(24, 40)), off, end)
             }
-            else -> null
+        }
+        return null
+    }
+
+    fun parseTcp(b: ByteArray, ip: Ip): Tcp? {
+        val o = ip.hdrLen
+        if (ip.end < o + 20) return null
+        val doff = ((b[o + 12].toInt() ushr 4) and 0xF) * 4
+        if (doff < 20 || o + doff > ip.end) return null
+        var mss = 0
+        var i = o + 20
+        while (i < o + doff) {
+            val kind = b[i].toInt() and 0xFF
+            if (kind == 0) break
+            if (kind == 1) { i++; continue }
+            if (i + 1 >= o + doff) break
+            val l = b[i + 1].toInt() and 0xFF
+            if (l < 2) break
+            if (kind == 2 && l == 4 && i + 3 < o + doff) mss = u16(b, i + 2)
+            i += l
+        }
+        return Tcp(u16(b, o), u16(b, o + 2), u32(b, o + 4), u32(b, o + 8),
+            b[o + 13].toInt() and 0x3F, u16(b, o + 14), o + doff, ip.end - o - doff, mss)
+    }
+
+    fun parseUdp(b: ByteArray, ip: Ip): Udp? {
+        val o = ip.hdrLen
+        if (ip.end < o + 8) return null
+        val l = minOf(u16(b, o + 4), ip.end - o)
+        if (l < 8) return null
+        return Udp(u16(b, o), u16(b, o + 2), o + 8, l - 8)
+    }
+
+    private var ipId = 0
+
+    private fun ipHeader(p: ByteArray, src: InetAddress, dst: InetAddress, proto: Int, l4Len: Int): Int {
+        return if (src is Inet4Address) {
+            val total = 20 + l4Len
+            p[0] = 0x45; p16(p, 2, total); p16(p, 4, (ipId++) and 0xFFFF); p16(p, 6, 0x4000)
+            p[8] = 64; p[9] = proto.toByte()
+            System.arraycopy(src.address, 0, p, 12, 4)
+            System.arraycopy(dst.address, 0, p, 16, 4)
+            p16(p, 10, checksum(p, 0, 20, 0))
+            20
+        } else {
+            p[0] = 0x60; p16(p, 4, l4Len); p[6] = proto.toByte(); p[7] = 64
+            System.arraycopy(src.address, 0, p, 8, 16)
+            System.arraycopy(dst.address, 0, p, 24, 16)
+            40
         }
     }
 
-    private fun transport(v: Int, proto: Int, src: InetAddress, dst: InetAddress, b: ByteArray, off: Int, len: Int): Parsed {
-        var sp = 0; var dp = 0; var pOff = off; var pLen = 0
-        if ((proto == PROTO_TCP || proto == PROTO_UDP) && len >= off + 4) {
-            sp = u16(b, off); dp = u16(b, off + 2)
-            if (proto == PROTO_UDP && len >= off + 8) { pOff = off + 8; pLen = minOf(u16(b, off + 4) - 8, len - pOff) }
-        }
-        return Parsed(v, proto, src, dst, sp, dp, pOff, maxOf(pLen, 0))
+    private fun pseudo(src: InetAddress, dst: InetAddress, proto: Int, len: Int): Long {
+        var s = 0L
+        val a = src.address; val d = dst.address
+        var i = 0
+        while (i < a.size) { s += u16(a, i) + u16(d, i); i += 2 }
+        return s + proto + len
     }
 
-    fun u16(b: ByteArray, o: Int) = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
-    private fun put16(b: ByteArray, o: Int, v: Int) { b[o] = (v ushr 8).toByte(); b[o + 1] = v.toByte() }
+    fun checksum(b: ByteArray, off: Int, len: Int, initial: Long): Int {
+        var sum = initial
+        var i = off
+        val end = off + len
+        while (i < end - 1) { sum += ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 }
+        if (i < end) sum += (b[i].toInt() and 0xFF) shl 8
+        while (sum ushr 16 != 0L) sum = (sum and 0xFFFF) + (sum ushr 16)
+        return (sum.inv() and 0xFFFF).toInt()
+    }
 
-    /** يبني حزمة IPv4/UDP رد من عنوان DNS الوهمي للتطبيق. */
-    fun udp4Reply(from: InetAddress, fromPort: Int, to: InetAddress, toPort: Int, data: ByteArray, dataLen: Int): ByteArray {
-        val total = 20 + 8 + dataLen
-        val p = ByteArray(total)
-        p[0] = 0x45; put16(p, 2, total); put16(p, 6, 0x4000); p[8] = 64; p[9] = PROTO_UDP.toByte()
-        System.arraycopy(from.address, 0, p, 12, 4)
-        System.arraycopy(to.address, 0, p, 16, 4)
-        var sum = 0
-        for (i in 0 until 20 step 2) sum += u16(p, i)
-        while (sum ushr 16 != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
-        put16(p, 10, sum.inv() and 0xFFFF)
-        put16(p, 20, fromPort); put16(p, 22, toPort); put16(p, 24, 8 + dataLen) // checksum 0 = مسموح بـ IPv4
-        System.arraycopy(data, 0, p, 28, dataLen)
+    fun tcp(
+        src: InetAddress, srcPort: Int, dst: InetAddress, dstPort: Int,
+        seq: Int, ack: Int, flags: Int, window: Int,
+        data: ByteArray? = null, off: Int = 0, len: Int = 0, mss: Int = 0
+    ): ByteArray {
+        val opt = if (mss > 0) 4 else 0
+        val l4 = 20 + opt + len
+        val hl = if (src is Inet4Address) 20 else 40
+        val p = ByteArray(hl + l4)
+        ipHeader(p, src, dst, TCP, l4)
+        val o = hl
+        p16(p, o, srcPort); p16(p, o + 2, dstPort); p32(p, o + 4, seq); p32(p, o + 8, ack)
+        p[o + 12] = (((20 + opt) / 4) shl 4).toByte(); p[o + 13] = flags.toByte()
+        p16(p, o + 14, window.coerceIn(0, 65535))
+        if (mss > 0) { p[o + 20] = 2; p[o + 21] = 4; p16(p, o + 22, mss) }
+        if (len > 0 && data != null) System.arraycopy(data, off, p, o + 20 + opt, len)
+        p16(p, o + 16, checksum(p, o, l4, pseudo(src, dst, TCP, l4)))
         return p
     }
 
-    // ---------------- DNS ----------------
-    class Question(val name: String, val type: Int, val end: Int)
+    fun udp(src: InetAddress, srcPort: Int, dst: InetAddress, dstPort: Int, data: ByteArray, off: Int, len: Int): ByteArray {
+        val l4 = 8 + len
+        val hl = if (src is Inet4Address) 20 else 40
+        val p = ByteArray(hl + l4)
+        ipHeader(p, src, dst, UDP, l4)
+        val o = hl
+        p16(p, o, srcPort); p16(p, o + 2, dstPort); p16(p, o + 4, l4)
+        System.arraycopy(data, off, p, o + 8, len)
+        var c = checksum(p, o, l4, pseudo(src, dst, UDP, l4))
+        if (c == 0) c = 0xFFFF
+        p16(p, o + 6, c)
+        return p
+    }
+}
 
-    fun dnsQuestion(b: ByteArray, off: Int, len: Int): Question? {
-        if (len < 12) return null
-        if (u16(b, off + 4) < 1) return null
-        var i = off + 12
-        val sb = StringBuilder()
-        val lim = off + len
-        while (i < lim) {
-            val l = b[i].toInt() and 0xFF
-            if (l == 0) { i++; break }
-            if (l and 0xC0 != 0) return null
-            if (i + 1 + l > lim) return null
-            if (sb.isNotEmpty()) sb.append('.')
-            for (k in 1..l) sb.append((b[i + k].toInt() and 0xFF).toChar())
-            i += l + 1
+/** طابور بايتات بسيط قابل للنمو. */
+class ByteQueue(initial: Int = 4096) {
+    private var buf = ByteArray(initial)
+    private var start = 0
+    var size = 0; private set
+
+    fun isEmpty() = size == 0
+
+    fun append(src: ByteArray, off: Int, len: Int) {
+        if (start + size + len > buf.size) {
+            if (size + len <= buf.size) {
+                System.arraycopy(buf, start, buf, 0, size)
+            } else {
+                var n = buf.size * 2
+                while (n < size + len) n *= 2
+                val nb = ByteArray(n)
+                System.arraycopy(buf, start, nb, 0, size)
+                buf = nb
+            }
+            start = 0
         }
-        if (i + 4 > lim) return null
-        return Question(sb.toString().lowercase(), u16(b, i), i + 4)
+        System.arraycopy(src, off, buf, start + size, len)
+        size += len
     }
 
-    const val TYPE_A = 1
-    const val TYPE_AAAA = 28
-
-    /**
-     * رد محظور: لـ A/AAAA نرجع 0.0.0.0 / :: (التطبيقات تتعامل وياه أسرع من NXDOMAIN)،
-     * ولغيرها NXDOMAIN. [sinkIp]=false ترجع NXDOMAIN دائماً.
-     */
-    fun dnsBlocked(b: ByteArray, off: Int, q: Question, sinkIp: Boolean): ByteArray {
-        val qLen = q.end - off
-        val answer = sinkIp && (q.type == TYPE_A || q.type == TYPE_AAAA)
-        val rdLen = if (q.type == TYPE_A) 4 else 16
-        val out = ByteArray(qLen + if (answer) 12 + rdLen else 0)
-        System.arraycopy(b, off, out, 0, qLen)
-        val rd = out[2].toInt() and 0x01
-        out[2] = (0x80 or (out[2].toInt() and 0x78) or rd).toByte()      // QR=1, نفس opcode و RD
-        out[3] = (0x80 or if (answer) 0 else 3).toByte()                   // RA=1, rcode
-        put16(out, 4, 1); put16(out, 6, if (answer) 1 else 0); put16(out, 8, 0); put16(out, 10, 0)
-        if (answer) {
-            var o = qLen
-            out[o++] = 0xC0.toByte(); out[o++] = 0x0C
-            put16(out, o, q.type); o += 2
-            put16(out, o, 1); o += 2
-            out[o++] = 0; out[o++] = 0; out[o++] = 0x01; out[o++] = 0x2C   // TTL 300
-            put16(out, o, rdLen)
-        }
-        return out
+    fun discard(n: Int) {
+        val k = n.coerceIn(0, size)
+        start += k; size -= k
+        if (size == 0) start = 0
     }
+
+    fun array() = buf
+    fun offset() = start
+
+    fun clear() { start = 0; size = 0 }
 }

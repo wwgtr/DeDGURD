@@ -13,11 +13,15 @@ class DeDApp : Application() {
         Blocklist.init(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_VPN, "جدار الحماية", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_VPN, "حالة الحماية", NotificationManager.IMPORTANCE_LOW)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ALERTS, "تنبيهات الاتصالات", NotificationManager.IMPORTANCE_HIGH)
         )
     }
 
     companion object {
         const val CHANNEL_VPN = "vpn"
+        const val CHANNEL_ALERTS = "alerts"
     }
 }
