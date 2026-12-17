@@ -21,6 +21,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Prepare signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            # مفتاحك الخاص (ثابت) من Secrets
+            echo "$KEYSTORE_B64" | base64 -d > $RUNNER_TEMP/release.jks
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD_SECRET" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=$KEYSTORE_PASSWORD_SECRET" >> $GITHUB_ENV
+            echo "KEY_ALIAS=dedgurd" >> $GITHUB_ENV
+          else
+            # بدون Secrets: مفتاح ديبك مؤقت على السيرفر
+            mkdir -p ~/.android
+            [ -f ~/.android/debug.keystore ] || keytool -genkeypair -keystore ~/.android/debug.keystore \
+              -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Build release APK
         run: |
           chmod +x gradlew
