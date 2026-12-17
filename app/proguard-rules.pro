@@ -1,0 +1,2 @@
+-keep class com.dedgurd.app.vpn.** { *; }
+-dontwarn org.jetbrains.annotations.**
