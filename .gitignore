@@ -8,3 +8,5 @@ local.properties
 *.keystore
 captures/
 app/src/main/assets/ipdb.bin
+app/src/main/assets/threats.bin
+app/src/main/assets/tor.bin

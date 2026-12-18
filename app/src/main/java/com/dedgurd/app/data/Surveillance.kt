@@ -85,6 +85,11 @@ object Surveillance {
                     if (h.notTls > 0) { b += 10; ev += Evidence("بروتوكول مموّه على منفذ HTTPS (${h.notTls} مرة)", 10, true) }
                     if (h.directIp >= 3) { b += 8; ev += Evidence("${h.directIp} اتصال مباشر بـ IP وهو مخفي", 8, true) }
                     if (h.upload >= 3) { b += 8; ev += Evidence("رفع أكثر من التنزيل بـ ${h.upload} اتصال", 8, true) }
+                    if (h.threat > 0) { b += 45; ev += Evidence("اتصل بخوادم برمجيات خبيثة معروفة (${h.threat} مرة)", 45, true) }
+                    if (h.leak > 0) { b += 20; ev += Evidence("أرسل بيانات شخصية مكشوفة (${h.leak} مرة)", 20, true) }
+                    if (h.lan > 0) { b += 20; ev += Evidence("مسح أجهزة شبكة البيت (${h.lan} مرة)", 20, true) }
+                    if (h.tor > 0) { b += 20; ev += Evidence("اتصل بشبكة Tor (${h.tor} مرة)", 20, true) }
+                    if (h.vpn > 0 && h.hidden > 0) { b += 10; ev += Evidence("فتح نفق VPN أو بروكسي خاص (${h.vpn} مرة)", 10, true) }
                 }
                 val level = when {
                     c >= 40 && b >= 25 -> 3

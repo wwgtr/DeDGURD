@@ -227,9 +227,11 @@ object Scanner {
         }
         runCatching {
             val ks = KeyStore.getInstance("AndroidCAStore"); ks.load(null)
-            val user = ks.aliases().toList().filter { it.startsWith("user:") }.mapNotNull {
-                (ks.getCertificate(it) as? X509Certificate)?.subjectX500Principal?.name
-                    ?.split(",")?.firstOrNull { p -> p.trim().startsWith("CN=") }?.substringAfter("CN=") ?: it
+            val certs = ks.aliases().toList().filter { it.startsWith("user:") }.mapNotNull { ks.getCertificate(it) as? X509Certificate }
+            val ours = certs.any { com.dedgurd.app.vpn.Mitm.isOurs(it) }
+            if (ours) out += DeviceCheck("شهادة فحص DeDGURD", "منصّبة", 1, "شهادتك الخاصة لفحص HTTPS. مفتاحها داخل شريحة الأمان بجهازك فقط")
+            val user = certs.filterNot { com.dedgurd.app.vpn.Mitm.isOurs(it) }.map {
+                it.subjectX500Principal.name.split(",").firstOrNull { p -> p.trim().startsWith("CN=") }?.substringAfter("CN=") ?: it.subjectX500Principal.name
             }
             out += DeviceCheck("شهادات أمان مضافة يدوياً", if (user.isEmpty()) "لا يوجد" else "${user.size} شهادة",
                 if (user.isEmpty()) 0 else 4,

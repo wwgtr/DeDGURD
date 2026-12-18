@@ -44,6 +44,10 @@ class Conn(
     var connectMs = -1L
     var recorded = false
     val flags = ArrayList<String>(2)
+    var cert: String? = null
+    var leaks: List<String> = emptyList()
+    var mitm = false
+    val mitmLog = ArrayList<String>(0)
     var pktUp = 0
     var pktDown = 0
 
@@ -58,7 +62,8 @@ class Conn(
 
     fun view() = ConnView(id, uid, app, proto, ip, port, domain, start, end, up, down, reason, note,
         domainSource, count, hidden, screenOff, foreground, extra, net, cc, org, asn, company, category,
-        tracker, tls, alpn, ja3, plain, http, ua, connectMs, flags.toList(), pktUp, pktDown)
+        tracker, tls, alpn, ja3, plain, http, ua, connectMs, flags.toList(), pktUp, pktDown, cert, leaks, mitm,
+        synchronized(mitmLog) { mitmLog.toList() })
 }
 
 data class ConnView(
@@ -70,7 +75,8 @@ data class ConnView(
     val company: String?, val category: String?, val tracker: Boolean,
     val tls: String?, val alpn: String?, val ja3: String?, val plain: Boolean,
     val http: String?, val ua: String?, val connectMs: Long,
-    val flags: List<String>, val pktUp: Int, val pktDown: Int
+    val flags: List<String>, val pktUp: Int, val pktDown: Int,
+    val cert: String?, val leaks: List<String>, val mitm: Boolean, val mitmLog: List<String>
 ) {
     val suspicious get() = flags.isNotEmpty()
     val blocked get() = reason != null

@@ -76,9 +76,21 @@ object Alerts {
     }
 
     private val SERIOUS = setOf(
-        com.dedgurd.app.data.Behavior.BEACON, com.dedgurd.app.data.Behavior.TUNNEL,
-        com.dedgurd.app.data.Behavior.DGA, com.dedgurd.app.data.Behavior.NOT_TLS
+        com.dedgurd.app.data.Behavior.THREAT, com.dedgurd.app.data.Behavior.BEACON, com.dedgurd.app.data.Behavior.TUNNEL,
+        com.dedgurd.app.data.Behavior.DGA, com.dedgurd.app.data.Behavior.NOT_TLS, com.dedgurd.app.data.Behavior.LAN_SCAN,
+        com.dedgurd.app.data.Behavior.TOR
     )
+
+    private val lastLeak = HashMap<Int, Long>()
+
+    /** تسريب بيانات شخصية مكشوف. */
+    fun leak(ctx: Context, c: Conn, kinds: List<String>) {
+        if (c.uid < Process.FIRST_APPLICATION_UID) return
+        val now = System.currentTimeMillis()
+        if (now - (lastLeak[c.uid] ?: 0L) < 10 * 60_000L) return
+        lastLeak[c.uid] = now
+        show(ctx, c, "${c.app} أرسل: " + kinds.joinToString("، "), newApp = false, idOffset = 100000)
+    }
 
     /** تطبيق اتصل بدولة ما اتصل بيها قبل. */
     fun newCountry(ctx: Context, c: Conn) {

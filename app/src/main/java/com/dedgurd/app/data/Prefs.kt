@@ -26,6 +26,18 @@ object Prefs {
     const val K_BUDGETS = "budgets"
     /** الجداول: "pkg|days(bitmask 0=الأحد)|startMin|endMin". */
     const val K_SCHED = "schedules"
+    /** سياج النطاقات: التطبيق يتعلم جهاته وبعدين ينقفل عليها. */
+    const val K_FENCE = "fence"
+    /** منع الوصول للشبكة المحلية (الراوتر وأجهزة البيت). */
+    const val K_NOLAN = "no_lan"
+    /** فك تشفير HTTPS لهذا التطبيق. */
+    const val K_MITM = "mitm_apps"
+    /** دول محظورة للكل (رموز). */
+    const val K_CC = "blocked_cc"
+    /** دول محظورة لتطبيق: "pkg|CC". */
+    const val K_APP_CC = "app_blocked_cc"
+    /** شبكات (ASN) محظورة للكل. */
+    const val K_ASN = "blocked_asn"
     private const val K_SEEN = "seen_uids"
 
     fun init(ctx: Context) { sp = ctx.getSharedPreferences("dedgurd", Context.MODE_PRIVATE) }
@@ -72,6 +84,18 @@ object Prefs {
     var alertSuspicious: Boolean get() = b("alert_susp", true); set(v) = put("alert_susp", v)
 
     var xrayDuration: Int get() = i("xray_sec", 60); set(v) = putI("xray_sec", v)
+    /** مستوى قائمة الإعلانات (0 أساسي ... 4 أقصى). */
+    var blockLevel: Int get() = i("block_level", 1); set(v) = putI("block_level", v)
+    var blockThreats: Boolean get() = b("block_threats", true); set(v) = put("block_threats", v)
+    var autoBlockSuspicious: Boolean get() = b("auto_block_susp", false); set(v) = put("auto_block_susp", v)
+    var blockHiddenName: Boolean get() = b("block_hidden_name", false); set(v) = put("block_hidden_name", v)
+    var blockTor: Boolean get() = b("block_tor", false); set(v) = put("block_tor", v)
+    var detectLeaks: Boolean get() = b("detect_leaks", true); set(v) = put("detect_leaks", v)
+    var mitmEnabled: Boolean get() = b("mitm", false); set(v) = put("mitm", v)
+    var fenceDays: Int get() = i("fence_days", 3); set(v) = putI("fence_days", v)
+    var lastAutoUpdate: Long
+        get() = sp.getLong("last_auto_update", 0L)
+        set(v) { sp.edit().putLong("last_auto_update", v).apply() }
     var lockOnLaunch: Boolean get() = b("lock_launch", true); set(v) = put("lock_launch", v)
     var biometric: Boolean get() = b("biometric", true); set(v) = put("biometric", v)
 

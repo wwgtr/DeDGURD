@@ -75,6 +75,7 @@ class FirewallVpnService : VpnService() {
         })
         scope.launch { Prefs.version.collect { onRulesChanged() } }
         scope.launch { Budgets.version.collect { engine?.requestReevaluate() } }
+        scope.launch(Dispatchers.IO) { autoUpdate() }
         main.postDelayed(tick, 5000)
     }
 
@@ -94,6 +95,17 @@ class FirewallVpnService : VpnService() {
         onRulesChanged()
         if (tun == null) startVpn()
         return START_STICKY
+    }
+
+    /** تحديث أسبوعي تلقائي لقوائم الإعلانات والتهديدات. */
+    private suspend fun autoUpdate() {
+        if (System.currentTimeMillis() - Prefs.lastAutoUpdate < 7 * 86400_000L) return
+        kotlinx.coroutines.delay(30_000)
+        var ok = false
+        if (Prefs.blockLevel > 0) runCatching { com.dedgurd.app.data.Blocklist.download(); ok = true }
+            .onFailure { com.dedgurd.app.data.Crash.error("auto-blocklist", it) }
+        runCatching { com.dedgurd.app.data.Lists.update(); ok = true }.onFailure { com.dedgurd.app.data.Crash.error("auto-threats", it) }
+        if (ok) Prefs.lastAutoUpdate = System.currentTimeMillis()
     }
 
     private fun startVpn() {
@@ -167,6 +179,7 @@ class FirewallVpnService : VpnService() {
     override fun onDestroy() {
         main.removeCallbacks(tick)
         Budgets.save()
+        com.dedgurd.app.data.Fence.save()
         runCatching { unregisterReceiver(pkgRx) }
         net.stop()
         Foreground.stop()

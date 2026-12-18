@@ -24,7 +24,14 @@ object Rules {
         val screenOn: Boolean,
         val bgBlocked: Set<Int> = emptySet(),
         val trackerBlocked: Set<Int> = emptySet(),
-        val budgets: Map<Int, LongArray> = emptyMap()     // uid -> [mobileBytes, wifiBytes]
+        val budgets: Map<Int, LongArray> = emptyMap(),    // uid -> [mobileBytes, wifiBytes]
+        val cc: Set<String> = emptySet(),
+        val appCc: Map<Int, Set<String>> = emptyMap(),
+        val asn: Set<Int> = emptySet(),
+        val noLan: Set<Int> = emptySet(),
+        val mitm: Set<Int> = emptySet(),
+        val threats: Boolean = true,
+        val tor: Boolean = false
     ) {
         fun budgetFor(uid: Int, wifi: Boolean): Long = budgets[uid]?.get(if (wifi) 1 else 0) ?: 0L
     }
@@ -81,7 +88,16 @@ object Rules {
             onWifi = onWifi, screenOn = screenOn,
             bgBlocked = Prefs.set(Prefs.K_BG).mapNotNull(::uidOf).toSet(),
             trackerBlocked = Prefs.set(Prefs.K_TRACKERS).mapNotNull(::uidOf).toSet(),
-            budgets = budgets
+            budgets = budgets,
+            cc = Prefs.set(Prefs.K_CC),
+            appCc = Prefs.set(Prefs.K_APP_CC).mapNotNull { e ->
+                val p = e.split('|'); if (p.size != 2) null else uidOf(p[0])?.let { it to p[1] }
+            }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() },
+            asn = Prefs.set(Prefs.K_ASN).mapNotNull { it.toIntOrNull() }.toSet(),
+            noLan = Prefs.set(Prefs.K_NOLAN).mapNotNull(::uidOf).toSet(),
+            mitm = if (Prefs.mitmEnabled) Prefs.set(Prefs.K_MITM).mapNotNull(::uidOf).toSet() else emptySet(),
+            threats = Prefs.blockThreats,
+            tor = Prefs.blockTor
         )
     }
 
@@ -112,6 +128,20 @@ object Rules {
         return null
     }
 
+    /** فحص الوجهة حسب الدولة والشبكة والتهديدات والشبكة المحلية. */
+    fun destReason(uid: Int, ip: String, cc: String?, asn: Int): String? {
+        val s = snap
+        if (uid in s.noLan && Behavior.isPrivate(ip) && !ip.startsWith("10.111.222.")) return "الشبكة المحلية ممنوعة لهذا التطبيق"
+        if (s.threats && Lists.isThreatIp(ip)) return "تهديد معروف: عنوان خبيث"
+        if (s.tor && Lists.isTor(ip)) return "شبكة Tor محظورة"
+        if (cc != null) {
+            if (cc in s.cc) return "دولة محظورة: " + Geo.countryName(cc)
+            if (s.appCc[uid]?.contains(cc) == true) return "دولة محظورة لهذا التطبيق: " + Geo.countryName(cc)
+        }
+        if (asn > 0 && asn in s.asn) return "شبكة محظورة (AS$asn)"
+        return null
+    }
+
     /** فحص اسم نطاق (من DNS أو SNI). */
     fun domainReason(domain: String, uid: Int = -1): String? {
         val s = snap
@@ -121,6 +151,7 @@ object Rules {
             Trackers.lookup(d)?.let { c -> if (c.tracker) return "متتبع محظور بهذا التطبيق (${c.name})" }
         }
         if (match(d, s.custom)) return "نطاق محظور يدوياً"
+        if (s.threats && Lists.isThreatDomain(d)) return "تهديد معروف: نطاق خبيث"
         if (s.blockDoh && match(d, DOH_DOMAINS)) return "منع تجاوز DNS (DoH)"
         if (s.adBlock && Blocklist.contains(d)) return "إعلانات / تتبع"
         return null

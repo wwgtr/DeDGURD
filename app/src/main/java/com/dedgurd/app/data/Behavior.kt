@@ -24,6 +24,26 @@ object Behavior {
     const val NIGHT = "نشاط فجراً والشاشة مقفولة"
     const val WEAK_TLS = "تشفير ضعيف أو قديم"
     const val PLAIN = "بيانات بدون تشفير"
+    const val THREAT = "تهديد معروف (برمجيات خبيثة / تصيّد)"
+    const val TOR = "اتصال بشبكة Tor"
+    const val VPN = "نفق VPN أو بروكسي"
+    const val LAN_SCAN = "يمسح أجهزة شبكة البيت"
+    const val LEAK = "تسريب بيانات شخصية"
+    const val CERT_BAD = "شهادة الخادم مشبوهة"
+    const val PINNED = "التطبيق يرفض الفحص (تثبيت شهادة)"
+
+    /** المؤشرات اللي ينحظر بيها الاتصال تلقائياً إذا تفعّل "الحظر التلقائي". */
+    val AUTO_BLOCK = setOf(BEACON, DGA, TUNNEL, NOT_TLS, THREAT)
+
+    private val vpnPortsUdp = setOf(51820, 1194, 500, 4500, 1701)
+    private val vpnPortsTcp = setOf(1194, 1723, 9001, 9030)
+    private val vpnDomains = setOf("nordvpn.com", "nordvpn.net", "expressvpn.com", "protonvpn.com", "protonvpn.net",
+        "psiphon.ca", "psiphon3.com", "surfshark.com", "windscribe.com", "hotspotshield.com", "tunnelbear.com",
+        "privateinternetaccess.com", "mullvad.net", "cyberghostvpn.com", "hide.me", "ipvanish.com", "vyprvpn.com",
+        "torproject.org", "lantern.io", "getlantern.org", "ultrasurf.us", "turbovpn.com", "thundervpn.com", "secure-vpn.com")
+
+    fun isVpnPort(proto: String, port: Int) = (proto == "UDP" && port in vpnPortsUdp) || (proto == "TCP" && port in vpnPortsTcp)
+    fun isVpnDomain(d: String) = Rules.match(d.lowercase(), vpnDomains)
 
     /** شرح كل مؤشر للمستخدم. */
     val explain = mapOf(
@@ -39,7 +59,14 @@ object Behavior {
         NEW_HIDDEN to "التطبيق اتصل بجهة جديدة عليه وهو مو ظاهر على الشاشة.",
         NIGHT to "اتصل بين 12 و 6 الفجر والشاشة مقفولة.",
         WEAK_TLS to "يستخدم نسخة تشفير قديمة ممكن تنكسر.",
-        PLAIN to "البيانات تنرسل بدون تشفير، أي واحد بالشبكة يگدر يقراها."
+        PLAIN to "البيانات تنرسل بدون تشفير، أي واحد بالشبكة يگدر يقراها.",
+        THREAT to "الجهة موجودة بقوائم عالمية لخوادم البرمجيات الخبيثة أو التحكم عن بعد أو التصيّد.",
+        TOR to "التطبيق يتصل بعقدة من شبكة Tor حتى يخفي وين رايح فعلياً.",
+        VPN to "التطبيق يفتح نفق VPN أو بروكسي خاص بيه، فاتصالاته الحقيقية تختفي داخله.",
+        LAN_SCAN to "التطبيق اتصل بأجهزة كثيرة بشبكتك المحلية خلال دقيقة، يعني يمسح الراوتر والكاميرات والأجهزة.",
+        LEAK to "لگينا بيانات شخصية تنرسل: بريد، هاتف، موقع، كلمة سر أو غيرها.",
+        CERT_BAD to "شهادة الموقع منتهية أو موقّعة ذاتياً أو ما تطابق اسمه. ممكن أحد يعترض الاتصال.",
+        PINNED to "التطبيق يرفض أي شهادة غير شهادته، فما ينفك تشفيره. هذا طبيعي بالتطبيقات المصرفية والحساسة."
     )
 
     private val commonTcp = setOf(80, 443, 853, 8080, 8443, 5228, 5229, 5230, 5222, 5223, 993, 995, 143, 110, 465, 587, 25,

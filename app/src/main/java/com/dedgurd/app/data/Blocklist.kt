@@ -9,29 +9,37 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** قائمة نطاقات الإعلانات والتتبع. تتحمل من ملف hosts وتنحفظ محلياً. */
+/**
+ * قائمة الإعلانات والتتبع. تنحفظ كهاشات مرتبة (8 بايت لكل نطاق) حتى حتى القوائم الكبيرة
+ * (مئات الآلاف من النطاقات) تاخذ ذاكرة قليلة والبحث يكون لحظي.
+ */
 object Blocklist {
-    @Volatile private var domains: HashSet<String> = HashSet()
+    data class Level(val name: String, val desc: String, val urls: List<String>)
+
+    val levels = listOf(
+        Level("أساسي", "قائمة صغيرة مدمجة بالتطبيق", emptyList()),
+        Level("متوازن", "StevenBlack: إعلانات ومتتبعين بدون ما يخرب مواقع", listOf("https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")),
+        Level("قوي", "HaGeZi Normal: تغطية أوسع مع أخطاء قليلة جداً", listOf("https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/multi.txt")),
+        Level("قوي جداً", "HaGeZi Pro: يحظر أغلب المتتبعين والإعلانات", listOf("https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.txt")),
+        Level("أقصى", "HaGeZi Pro++: صارم، ممكن يحتاج سماح لبعض المواقع", listOf("https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/pro.plus.txt"))
+    )
+
+    @Volatile private var hashes = LongArray(0)
     private lateinit var file: File
     private val _count = MutableStateFlow(0)
     val count: StateFlow<Int> = _count
     private val _updated = MutableStateFlow(0L)
     val updated: StateFlow<Long> = _updated
 
-    // قائمة أساسية حتى يشتغل الحظر قبل أول تحديث
     private val builtin = listOf(
         "doubleclick.net", "googleadservices.com", "googlesyndication.com", "adservice.google.com",
-        "pagead2.googlesyndication.com", "admob.com", "ads.google.com", "app-measurement.com",
-        "adcolony.com", "applovin.com", "applvn.com", "unityads.unity3d.com", "ads.mopub.com",
-        "inmobi.com", "vungle.com", "chartboost.com", "startappservice.com", "ironsrc.com",
-        "supersonicads.com", "adjust.com", "appsflyer.com", "branch.io", "flurry.com",
-        "crashlytics.com", "an.facebook.com", "graph.facebook.com.ads", "ads.tiktok.com",
-        "analytics.tiktok.com", "ads-api.tiktok.com", "taboola.com", "outbrain.com",
-        "criteo.com", "criteo.net", "pubmatic.com", "rubiconproject.com", "openx.net",
-        "adnxs.com", "amazon-adsystem.com", "scorecardresearch.com", "moatads.com",
-        "mopub.com", "tapjoy.com", "yandexadexchange.net", "mc.yandex.ru", "ads.yahoo.com",
-        "adsrvr.org", "smaato.net", "fyber.com", "mintegral.com", "rayjump.com", "pangle.io",
-        "pangolin-sdk-toutiao.com", "byteoversea.com", "mobads.baidu.com"
+        "app-measurement.com", "admob.com", "adcolony.com", "applovin.com", "applvn.com", "unityads.unity3d.com",
+        "inmobi.com", "vungle.com", "chartboost.com", "startappservice.com", "ironsrc.com", "supersonicads.com",
+        "adjust.com", "appsflyer.com", "flurry.com", "an.facebook.com", "ads.tiktok.com", "analytics.tiktok.com",
+        "taboola.com", "outbrain.com", "criteo.com", "criteo.net", "pubmatic.com", "rubiconproject.com", "openx.net",
+        "adnxs.com", "amazon-adsystem.com", "scorecardresearch.com", "moatads.com", "mopub.com", "tapjoy.com",
+        "adsrvr.org", "smaato.net", "fyber.com", "mintegral.com", "rayjump.com", "pangle.io", "pangleglobal.com",
+        "byteoversea.com", "yandexadexchange.net", "mc.yandex.ru", "data.mistat.xiaomi.com", "tracking.miui.com"
     )
 
     fun init(ctx: Context) {
@@ -40,41 +48,50 @@ object Blocklist {
     }
 
     fun reload() {
-        val set = HashSet<String>(builtin)
-        if (file.exists()) {
-            file.forEachLine { parseLine(it)?.let(set::add) }
+        val set = HashSet<Long>(builtin.size * 2)
+        builtin.forEach { set += Hash.fnv(it) }
+        if (file.exists() && Prefs.blockLevel > 0) {
+            runCatching { file.forEachLine { parseLine(it)?.let { d -> set += Hash.fnv(d) } } }
+                .onFailure { Crash.error("blocklist-read", it) }
             _updated.value = file.lastModified()
         }
-        domains = set
-        _count.value = set.size
+        hashes = set.toLongArray().also { it.sort() }
+        _count.value = hashes.size
     }
 
     private fun parseLine(raw: String): String? {
         val line = raw.substringBefore('#').trim()
-        if (line.isEmpty()) return null
+        if (line.isEmpty() || line.startsWith("!") || line.startsWith("[")) return null
         val parts = line.split(Regex("\\s+"))
         val host = when {
             parts.size >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1" || parts[0] == "::") -> parts[1]
-            parts.size == 1 && line.startsWith("||") -> line.removePrefix("||").substringBefore('^')
-            parts.size == 1 && '.' in line -> line
+            line.startsWith("||") -> line.removePrefix("||").substringBefore('^')
+            parts.size == 1 -> line
             else -> return null
-        }.lowercase().trimEnd('.')
+        }.lowercase().removePrefix("*.").trimEnd('.')
         if (host == "localhost" || host == "0.0.0.0" || host.endsWith(".localdomain") || '.' !in host) return null
         return host
     }
 
-    fun contains(domain: String): Boolean = Rules.match(domain, domains)
+    fun contains(domain: String): Boolean = Hash.matches(domain, hashes)
 
-    /** تنزيل القائمة. يرجع عدد النطاقات أو يرمي خطأ. */
+    /** تنزيل القائمة حسب المستوى المختار. */
     suspend fun download(): Int = withContext(Dispatchers.IO) {
-        val conn = URL(Prefs.hostsUrl).openConnection() as HttpURLConnection
-        conn.connectTimeout = 15000; conn.readTimeout = 30000
-        try {
-            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-            val tmp = File(file.parentFile, "hosts.tmp")
-            conn.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-            if (!tmp.renameTo(file)) { tmp.copyTo(file, true); tmp.delete() }
-        } finally { conn.disconnect() }
+        val lvl = levels.getOrNull(Prefs.blockLevel) ?: levels[1]
+        if (lvl.urls.isEmpty()) { file.delete(); reload(); return@withContext _count.value }
+        val tmp = File(file.parentFile, "hosts.tmp")
+        tmp.outputStream().use { out ->
+            for (u in lvl.urls) {
+                val conn = URL(u).openConnection() as HttpURLConnection
+                conn.connectTimeout = 15000; conn.readTimeout = 60000
+                try {
+                    if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                    conn.inputStream.use { it.copyTo(out) }
+                    out.write('\n'.code)
+                } finally { conn.disconnect() }
+            }
+        }
+        if (!tmp.renameTo(file)) { tmp.copyTo(file, true); tmp.delete() }
         reload()
         _count.value
     }

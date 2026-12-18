@@ -175,6 +175,7 @@ object History {
     class Behave(val uid: Int, val app: String) {
         var conns = 0; var hidden = 0; var hiddenUp = 0L; var screenOffUp = 0L; var night = 0
         var beacon = 0; var dga = 0; var tunnel = 0; var notTls = 0; var directIp = 0; var upload = 0; var trackers = 0
+        var threat = 0; var lan = 0; var leak = 0; var tor = 0; var vpn = 0
         var first = Long.MAX_VALUE; var last = 0L
         val beaconTargets = LinkedHashSet<String>()
         val countries = LinkedHashSet<String>()
@@ -203,6 +204,11 @@ object History {
                 if (Behavior.NOT_TLS in fl) b.notTls++
                 if (Behavior.DIRECT_IP in fl && hid) b.directIp++
                 if (Behavior.UPLOAD in fl) b.upload++
+                if (Behavior.THREAT in fl) b.threat++
+                if (Behavior.LAN_SCAN in fl) b.lan++
+                if (Behavior.LEAK in fl) b.leak++
+                if (Behavior.TOR in fl) b.tor++
+                if (Behavior.VPN in fl) b.vpn++
             }
         }
         return out

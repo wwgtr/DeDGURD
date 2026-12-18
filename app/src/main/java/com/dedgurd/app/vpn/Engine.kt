@@ -8,6 +8,10 @@ import android.util.Log
 import com.dedgurd.app.data.Apps
 import com.dedgurd.app.data.Behavior
 import com.dedgurd.app.data.Budgets
+import com.dedgurd.app.data.Fence
+import com.dedgurd.app.data.LanScan
+import com.dedgurd.app.data.Leaks
+import com.dedgurd.app.data.Lists
 import com.dedgurd.app.data.Conn
 import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.Crash
@@ -161,6 +165,27 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         return c
     }
 
+    private val pkgCache = HashMap<Int, Array<String>>()
+    private fun pkgs(uid: Int): Array<String> = if (uid < 0) emptyArray() else pkgCache.getOrPut(uid) { Apps.packagesForUid(svc, uid) }
+
+    /** فحوصات الوجهة: تهديدات، Tor، VPN، مسح الشبكة، الدول، الحظر التلقائي، والسياج. */
+    private fun extraChecks(c: Conn, ip: String, port: Int, protoName: String): String? {
+        val t = now()
+        if (Lists.isThreatIp(ip)) c.flags += Behavior.THREAT
+        if (Lists.isTor(ip)) c.flags += Behavior.TOR
+        if (Behavior.isVpnPort(protoName, port)) c.flags += Behavior.VPN
+        if (LanScan.observe(c.uid, ip, t) > 0) { c.flags += Behavior.LAN_SCAN }
+        Rules.destReason(c.uid, ip, c.cc, c.asn)?.let { return it }
+        if (Prefs.autoBlockSuspicious) c.flags.firstOrNull { it in Behavior.AUTO_BLOCK }?.let { return "حظر تلقائي: $it" }
+        val p = pkgs(c.uid)
+        if (p.isNotEmpty() && Fence.active(p)) {
+            val d = c.domain
+            if (d != null) Fence.check(p, d)?.let { return it }
+            else if (protoName != "TCP" || (port != 443 && port != 80)) Fence.check(p, null)?.let { return it }
+        }
+        return null
+    }
+
     /** تنبيه دولة جديدة: التطبيق اتصل بدولة ما اتصل بيها قبل. */
     private fun checkCountry(c: Conn) {
         val cc = c.cc ?: return
@@ -232,7 +257,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val c = newConn(uid, "TCP", dstIp, t.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         runCatching { c.flags += Behavior.onConnection(c) }
-        val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6, c.hidden)
+        val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6, c.hidden) ?: extraChecks(c, dstIp, t.dstPort, "TCP")
         if (reason != null) {
             c.reason = reason; c.end = System.currentTimeMillis()
             ConnLog.add(c); Alerts.onConn(svc, c)
@@ -336,10 +361,19 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                         sniffed = true
                         if (!sniff(b, t.dataOff, t.dataLen)) return
                     }
-                    toServer.append(b, t.dataOff, t.dataLen)
-                    rcvNxt += t.dataLen
-                    up(conn, t.dataLen)
-                    flush()
+                    val br = bridge
+                    if (br != null) {
+                        try { br.fromApp(b, t.dataOff, t.dataLen) } catch (e: TlsBridge.SideException) { bridgeFailed(e); return }
+                        rcvNxt += t.dataLen
+                        up(conn, t.dataLen)
+                        drainBridge()
+                        flush()
+                    } else {
+                        toServer.append(b, t.dataOff, t.dataLen)
+                        rcvNxt += t.dataLen
+                        up(conn, t.dataLen)
+                        flush()
+                    }
                     if (closed) return
                     sendAck()
                 } else sendAck()
@@ -377,13 +411,111 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             }
             runCatching { ConnLog.flag(conn, Behavior.onPayload(conn, ch != null, ch?.sni, ch?.ech == true, isHttp)) }
             if (ch?.ech == true) conn.domainSource = "ECH"
+            if (ch != null && (ch.sni == null || ch.ech) && Prefs.blockHiddenName) return blockNow("اتصال يخفي اسم الموقع")
+            if (isHttp && Prefs.detectLeaks) checkLeaks(String(b, off, minOf(len, 16_000), Charsets.ISO_8859_1))
+            val p = pkgs(conn.uid)
+            if (p.isNotEmpty() && Fence.active(p) && (host != null || conn.domain == null)) {
+                Fence.check(p, host ?: conn.domain)?.let { return blockNow(it) }
+            }
             if (host == null) return true
             ConnLog.domainFound(conn, host)
-            val r = Rules.domainReason(host, conn.uid) ?: return true
+            if (Behavior.isVpnDomain(host)) ConnLog.flag(conn, listOf(Behavior.VPN))
+            Rules.domainReason(host, conn.uid)?.let { return blockNow(it) }
+            if (ch != null && !ch.ech && remPort == 443 && conn.uid in Rules.snap.mitm && Mitm.ready() && !Mitm.isPinned(conn.uid, host)) {
+                try {
+                    bridge = TlsBridge(host, Mitm.serverContext(host), { httpUp(it) }, { httpDown(it) })
+                    conn.mitm = true
+                } catch (e: Throwable) { Crash.error("mitm-start", e); bridge = null }
+            }
+            return true
+        }
+
+        private var bridge: TlsBridge? = null
+        private val toApp = ByteQueue()
+        private val head = java.io.ByteArrayOutputStream()
+        private var tls13 = false
+
+        private fun blockNow(r: String): Boolean {
             conn.reason = r
             ConnLog.blockedLater(conn)
             abort()
             return false
+        }
+
+        private fun checkLeaks(text: String) {
+            val l = Leaks.scan(text)
+            if (l.isEmpty()) return
+            conn.leaks = (conn.leaks + l).distinct()
+            ConnLog.flag(conn, listOf(Behavior.LEAK))
+            runCatching { Alerts.leak(svc, conn, l) }
+        }
+
+        private fun logMitm(line: String) {
+            synchronized(conn.mitmLog) { if (conn.mitmLog.size < 60) conn.mitmLog += line }
+            ConnLog.touch()
+        }
+
+        /** طلب HTTP مفكوك صادر من التطبيق. */
+        private fun httpUp(d: ByteArray) {
+            val h = Inspect.http(d, 0, d.size) ?: return
+            val path = h.request.substringAfter(' ').take(200)
+            logMitm("← " + h.request.substringBefore(' ') + " https://" + (h.host ?: bridge?.host ?: "") + path)
+            if (conn.http == null) conn.http = h.request
+            h.ua?.let { conn.ua = it }
+            if (Prefs.detectLeaks) checkLeaks(String(d, 0, minOf(d.size, 16_000), Charsets.ISO_8859_1))
+        }
+
+        /** رد HTTP مفكوك من الخادم. */
+        private fun httpDown(d: ByteArray) {
+            if (d.size < 12 || d[0] != 'H'.code.toByte() || d[1] != 'T'.code.toByte()) return
+            val head = String(d, 0, minOf(d.size, 2048), Charsets.ISO_8859_1)
+            val status = head.substringBefore("\r\n").substringAfter(' ').take(40)
+            val type = head.lines().firstOrNull { it.startsWith("Content-Type:", true) }?.substringAfter(':')?.trim()?.substringBefore(';') ?: ""
+            val len = head.lines().firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(':')?.trim()
+            logMitm("→ " + status + (if (type.isNotEmpty()) "  •  $type" else "") + (len?.let { "  •  $it بايت" } ?: ""))
+        }
+
+        private fun drainBridge() {
+            val br = bridge ?: return
+            if (!br.toSrv.isEmpty()) { toServer.append(br.toSrv.array(), br.toSrv.offset(), br.toSrv.size); br.toSrv.clear() }
+            if (!br.toApp.isEmpty()) { toApp.append(br.toApp.array(), br.toApp.offset(), br.toApp.size); br.toApp.clear() }
+            pumpApp()
+        }
+
+        private fun pumpApp() {
+            while (!toApp.isEmpty()) {
+                val room = minOf(canSend(), mss)
+                if (room <= 0 || unacked.size >= MAX_UNACKED) break
+                val n = minOf(room, toApp.size)
+                unacked.append(toApp.array(), toApp.offset(), n)
+                write(pkt(sndNxt, Packets.ACK or Packets.PSH, toApp.array(), toApp.offset(), n))
+                conn.pktDown++
+                sndNxt += n
+                toApp.discard(n)
+                lastSend = now()
+            }
+            if (bridge != null && serverEof && toApp.isEmpty() && !finSent) sendFin()
+            interest()
+        }
+
+        private fun bridgeFailed(e: TlsBridge.SideException) {
+            val h = bridge?.host ?: ""
+            if (e.appSide) {
+                Mitm.markPinned(conn.uid, h)
+                ConnLog.flag(conn, listOf(Behavior.PINNED))
+                conn.note = "التطبيق رفض شهادة الفحص، الاتصال الجاي لهذا الموقع يمر بدون فحص"
+            } else {
+                ConnLog.flag(conn, listOf(Behavior.CERT_BAD))
+                conn.note = "شهادة الخادم فشلت بالتحقق: " + (e.message ?: "").take(140)
+            }
+            bridge = null
+            abort()
+        }
+
+        private fun describeCert(c: java.security.cert.X509Certificate, host: String?) {
+            val (d, problem) = CertPeek.describe(c, host)
+            conn.cert = d + (problem?.let { "  •  تحذير: $it" } ?: "")
+            if (problem != null && !Mitm.isOurs(c)) ConnLog.flag(conn, listOf(Behavior.CERT_BAD))
         }
 
         private var serverSeen = false
@@ -401,13 +533,27 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                 lastSend = now()
             }
             wnd = w
-            interest()
+            if (bridge != null) pumpApp() else interest()
         }
 
         private fun canSend(): Int = (sndUna + wnd - sndNxt).coerceAtLeast(0)
 
         private fun readServer() {
             if (serverEof) { interest(); return }
+            val br = bridge
+            if (br != null) {
+                if (toApp.size > 512 * 1024) { interest(); return }
+                readBuf.clear()
+                val n = ch.read(readBuf)
+                if (n < 0) { serverEof = true; pumpApp(); checkDone(); return }
+                if (n == 0) return
+                ConnLog.bytes(conn, 0, n)
+                try { br.fromSrv(readBuf.array(), 0, n) } catch (e: TlsBridge.SideException) { bridgeFailed(e); return }
+                if (conn.cert == null) br.serverCert?.let { describeCert(it, br.host); conn.tls = br.tlsInfo() }
+                drainBridge()
+                flush()
+                return
+            }
             val room = minOf(canSend(), readBuf.capacity())
             if (room <= 0 || unacked.size >= MAX_UNACKED) { interest(); return }
             readBuf.clear(); readBuf.limit(room)
@@ -426,7 +572,16 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                     conn.tls = Inspect.versionName(sh.version) + "  •  " + Inspect.cipherName(sh.cipher) +
                         if (Inspect.weak(sh.version, sh.cipher)) "  (تشفير ضعيف)" else ""
                     sh.alpn?.let { conn.alpn = it }
+                    tls13 = sh.version >= 0x0304
+                    if (tls13) conn.cert = "الشهادة مشفرة ضمن TLS 1.3 (ما تنقرى بدون فحص HTTPS)"
                 }
+            }
+            // TLS 1.2: الشهادة مكشوفة بأول رسائل الخادم، نقراها ونفحصها
+            if (!tls13 && conn.cert == null && head.size() < 24 * 1024 && arr[0].toInt() == 0x16 || (head.size() in 1 until 24 * 1024 && conn.cert == null)) {
+                head.write(arr, 0, n)
+                val hb = head.toByteArray()
+                CertPeek.parse(hb, hb.size)?.let { describeCert(it, conn.domain); head.reset() }
+                if (head.size() >= 24 * 1024) head.reset()
             }
             unacked.append(arr, 0, n)
             var off = 0
@@ -472,7 +627,9 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             var ops = 0
             if (state == CONNECTING) ops = SelectionKey.OP_CONNECT
             else if (state == EST) {
-                if (!serverEof && canSend() > 0 && unacked.size < MAX_UNACKED) ops = ops or SelectionKey.OP_READ
+                if (bridge != null) {
+                    if (!serverEof && toApp.size < 512 * 1024) ops = ops or SelectionKey.OP_READ
+                } else if (!serverEof && canSend() > 0 && unacked.size < MAX_UNACKED) ops = ops or SelectionKey.OP_READ
                 if (!toServer.isEmpty()) ops = ops or SelectionKey.OP_WRITE
             }
             if (k.interestOps() != ops) k.interestOps(ops)
@@ -553,7 +710,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val c = newConn(uid, if (u.dstPort == 443) "QUIC" else "UDP", dstIp, u.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         runCatching { c.flags += Behavior.onConnection(c) }
-        val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6, c.hidden)
+        val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6, c.hidden) ?: extraChecks(c, dstIp, u.dstPort, "UDP")
         if (r != null) {
             c.reason = r; c.end = System.currentTimeMillis()
             ConnLog.add(c); Alerts.onConn(svc, c)
@@ -632,11 +789,18 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         c.domainSource = "DNS"
         c.extra = Dns.typeName(q.type)
         runCatching { c.flags += Behavior.onDns(c, q.name, q.type) }
+        if (Lists.isThreatDomain(q.name)) c.flags += Behavior.THREAT
+        if (Behavior.isVpnDomain(q.name)) c.flags += Behavior.VPN
         val ar = Rules.appReason(uid, c.hidden)
         val dr = if (ar == null) Rules.domainReason(q.name, uid) else null
+        val fr = if (ar == null && dr == null) pkgs(uid).let { p -> if (p.isNotEmpty() && Fence.active(p)) Fence.check(p, q.name) else null } else null
+        val auto = if (ar == null && dr == null && fr == null && Prefs.autoBlockSuspicious)
+            c.flags.firstOrNull { it in Behavior.AUTO_BLOCK }?.let { "حظر تلقائي: $it" } else null
         val reply: ByteArray? = when {
             ar != null -> { c.reason = ar; Dns.reply(query, 0, q, false, 3) }
             dr != null -> { c.reason = dr; Dns.reply(query, 0, q, true, 0) }
+            fr != null -> { c.reason = fr; Dns.reply(query, 0, q, false, 3) }
+            auto != null -> { c.reason = auto; Dns.reply(query, 0, q, true, 0) }
             q.type == 28 && Rules.snap.blockIpv6 -> { c.note = "IPv6 محظور: أرجعنا رد فارغ"; Dns.reply(query, 0, q, false, 0) }
             else -> null
         }
