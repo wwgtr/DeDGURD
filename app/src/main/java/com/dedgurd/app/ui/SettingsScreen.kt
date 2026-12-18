@@ -53,6 +53,8 @@ fun SettingsScreen() {
     val notifyHidden = remember(version) { Prefs.notifyHidden }
     val alertUpload = remember(version) { Prefs.alertUpload }
     val alertCountry = remember(version) { Prefs.alertCountry }
+    val alertSusp = remember(version) { Prefs.alertSuspicious }
+    val crashes by com.dedgurd.app.data.Crash.reports.collectAsState()
     val uploadMb = remember(version) { Prefs.uploadMb }
     val historyDays = remember(version) { Prefs.historyDays }
     val pcap = remember(version) { Prefs.pcap }
@@ -96,6 +98,8 @@ fun SettingsScreen() {
                 }
                 HorizontalDivider(color = Line)
                 Toggle(Icons.Rounded.Public, Cyan, "دولة جديدة", "لما تطبيق يتصل بدولة ما اتصل بيها قبل", alertCountry) { Prefs.alertCountry = it }
+                HorizontalDivider(color = Line)
+                Toggle(Icons.Rounded.Report, Color(0xFFFF5FA2), "سلوك مشبوه", "نبض دوري، نفق DNS، نطاقات عشوائية، بروتوكول مموّه", alertSusp) { Prefs.alertSuspicious = it }
             }
         }
         item {
@@ -182,6 +186,32 @@ fun SettingsScreen() {
                         Text("الملف الحالي: ${Fmt.bytes(pcapSize)}", color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         TextButton(onClick = { shareFile(ctx, Pcap.file(ctx), "application/vnd.tcpdump.pcap", "مشاركة PCAP") }) { Text("مشاركة") }
                     }
+                }
+            }
+        }
+        item {
+            SectionTitle("سجل الأعطال")
+            Panel(Modifier.fillMaxWidth()) {
+                SettingRow(Icons.Rounded.BugReport, Danger, if (crashes.isEmpty()) "ما في أعطال مسجلة" else "${crashes.size} تقرير",
+                    "أي تعطل ينحفظ تلقائياً بـ Download/DeDGURD")
+                crashes.take(5).forEach { r ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(Fmt.full(r.time), color = TextHi, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { shareFile(ctx, r.file, "text/plain", "مشاركة تقرير") }) { Text("مشاركة") }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val rep = withContext(Dispatchers.IO) { com.dedgurd.app.data.Crash.manualReport() }
+                            val path = withContext(Dispatchers.IO) { runCatching { com.dedgurd.app.data.Crash.saveToDownloads(rep.name, rep.text) }.getOrNull() }
+                            toast(ctx, if (path != null) "انحفظ: $path" else "تعذر الحفظ بالتنزيلات")
+                            shareFile(ctx, rep.file, "text/plain", "تقرير التشخيص")
+                        }
+                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("تقرير تشخيص") }
+                    if (crashes.isNotEmpty()) OutlinedButton(onClick = { com.dedgurd.app.data.Crash.clearAll() },
+                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text("مسح التقارير") }
                 }
             }
         }

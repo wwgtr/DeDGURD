@@ -56,6 +56,8 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
     val countries by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.countries(30, uid) } }
     val hTrackers by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.trackers(30, uid) } }
     val hDomains by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.domains(30, uid) } }
+    val hFlags by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.flagCounts(30, uid) } }
+    val scan by produceState<com.dedgurd.app.data.AppScan?>(null, pkg) { if (pkg != null) value = com.dedgurd.app.data.Scanner.scanOne(ctx, pkg) }
 
     val w = remember(version) { pkgs.any { Prefs.has(Prefs.K_WIFI, it) } }
     val d = remember(version) { pkgs.any { Prefs.has(Prefs.K_DATA, it) } }
@@ -132,6 +134,42 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
                                 Icon(Icons.Rounded.Warning, null, tint = gradeColor(score.grade), modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(r, color = TextHi, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    val flags = (st?.flagKinds.orEmpty().map { it.first to it.second } + hFlags.map { it.key to it.conns })
+                        .groupBy { it.first }.map { (k, v) -> k to v.maxOf { it.second } }.sortedByDescending { it.second }
+                    if (flags.isNotEmpty()) {
+                        SectionTitle("سلوك مشبوه")
+                        flags.forEach { (f, n) ->
+                            val shape = RoundedCornerShape(14.dp)
+                            Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(shape).background(Color(0xFFFF5FA2).copy(alpha = 0.08f))
+                                .border(1.dp, Color(0xFFFF5FA2).copy(alpha = 0.3f), shape).padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(f, color = TextHi, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Tag("$n مرة", Color(0xFFFF5FA2))
+                                }
+                                com.dedgurd.app.data.Behavior.explain[f]?.let { Text(it, color = TextLo, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        }
+                    }
+                    val sc = scan
+                    if (sc != null && sc.findings.isNotEmpty()) {
+                        SectionTitle("ما لگاه الفحص")
+                        Panel(Modifier.fillMaxWidth()) { sc.findings.forEach { FindingRow(it) } }
+                    }
+                    if (sc != null && sc.sdks.isNotEmpty()) {
+                        SectionTitle("مكتبات مدمجة داخل التطبيق (${sc.sdks.size})")
+                        Text("موجودة بكود التطبيق نفسه، حتى لو بعدها ما اتصلت.", color = TextLo, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.height(6.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            sc.sdks.forEach { k ->
+                                val c = if (k.tracker) Warn else Cyan
+                                Column(Modifier.clip(RoundedCornerShape(12.dp)).background(c.copy(alpha = 0.1f))
+                                    .border(1.dp, c.copy(alpha = 0.3f), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                    Text(k.name, color = TextHi, style = MaterialTheme.typography.labelMedium)
+                                    Text(k.category, color = c, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }

@@ -4,7 +4,7 @@ import java.security.MessageDigest
 
 /** تحليل أول بيانات بالاتصال: TLS ClientHello/ServerHello أو طلب HTTP غير مشفر. */
 object Inspect {
-    class ClientHello(val sni: String?, val alpn: List<String>, val maxVersion: Int, val ja3: String)
+    class ClientHello(val sni: String?, val alpn: List<String>, val maxVersion: Int, val ja3: String, val ech: Boolean = false)
     class ServerHello(val version: Int, val cipher: Int, val alpn: String?)
     class Http(val host: String?, val request: String, val ua: String?)
 
@@ -30,6 +30,7 @@ object Inspect {
             val alpn = ArrayList<String>()
             val exts = ArrayList<Int>(); val groups = ArrayList<Int>(); val fmts = ArrayList<Int>()
             var maxV = legacy
+            var ech = false
             while (i + 4 <= extEnd) {
                 val type = u16(b, i); val l = u16(b, i + 2); val d = i + 4
                 if (d + l > extEnd) break
@@ -46,6 +47,7 @@ object Inspect {
                     }
                     10 -> { var j = d + 2; while (j + 1 < d + l) { val g = u16(b, j); if (!grease(g)) groups += g; j += 2 } }
                     11 -> { for (j in d + 1 until d + l) fmts += b[j].toInt() and 0xFF }
+                    0xFE0D -> ech = true
                     43 -> { var j = d + 1; while (j + 1 < d + l) { val v = u16(b, j); if (!grease(v) && v > maxV) maxV = v; j += 2 } }
                 }
                 i = d + l
@@ -53,7 +55,7 @@ object Inspect {
             val ja3s = listOf(legacy.toString(), ciphers.joinToString("-"), exts.joinToString("-"),
                 groups.joinToString("-"), fmts.joinToString("-")).joinToString(",")
             val md5 = MessageDigest.getInstance("MD5").digest(ja3s.toByteArray()).joinToString("") { "%02x".format(it) }
-            return ClientHello(sni, alpn, maxV, md5)
+            return ClientHello(sni, alpn, maxV, md5, ech)
         } catch (_: Exception) { return null }
     }
 

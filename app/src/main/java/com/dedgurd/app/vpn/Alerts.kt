@@ -46,6 +46,24 @@ object Alerts {
         show(ctx, c, "رفع مشبوه: $mb ميگا بالخلفية", newApp = false, idOffset = 20000)
     }
 
+    private val lastSusp = HashMap<String, Long>()
+
+    /** سلوك مخفي خطير: نبض دوري، نفق DNS، نطاق عشوائي، بروتوكول مموّه. */
+    fun suspicious(ctx: Context, c: Conn) {
+        if (c.uid < Process.FIRST_APPLICATION_UID || !Prefs.alertSuspicious) return
+        val hit = c.flags.firstOrNull { it in SERIOUS } ?: return
+        val key = "${c.uid}|$hit"
+        val now = System.currentTimeMillis()
+        if (now - (lastSusp[key] ?: 0L) < 30 * 60_000L) return
+        lastSusp[key] = now
+        show(ctx, c, "سلوك مشبوه: $hit", newApp = false, idOffset = 60000)
+    }
+
+    private val SERIOUS = setOf(
+        com.dedgurd.app.data.Behavior.BEACON, com.dedgurd.app.data.Behavior.TUNNEL,
+        com.dedgurd.app.data.Behavior.DGA, com.dedgurd.app.data.Behavior.NOT_TLS
+    )
+
     /** تطبيق اتصل بدولة ما اتصل بيها قبل. */
     fun newCountry(ctx: Context, c: Conn) {
         val name = com.dedgurd.app.data.Geo.countryName(c.cc ?: "--")

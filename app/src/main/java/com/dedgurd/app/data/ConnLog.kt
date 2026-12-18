@@ -43,6 +43,9 @@ class Conn(
     var ua: String? = null         // User-Agent
     var connectMs = -1L
     var recorded = false
+    val flags = ArrayList<String>(2)
+    var pktUp = 0
+    var pktDown = 0
 
     val blocked get() = reason != null
     val active get() = end == 0L && reason == null
@@ -55,7 +58,7 @@ class Conn(
 
     fun view() = ConnView(id, uid, app, proto, ip, port, domain, start, end, up, down, reason, note,
         domainSource, count, hidden, screenOff, foreground, extra, net, cc, org, asn, company, category,
-        tracker, tls, alpn, ja3, plain, http, ua, connectMs)
+        tracker, tls, alpn, ja3, plain, http, ua, connectMs, flags.toList(), pktUp, pktDown)
 }
 
 data class ConnView(
@@ -66,8 +69,10 @@ data class ConnView(
     val net: String, val cc: String?, val org: String?, val asn: Int,
     val company: String?, val category: String?, val tracker: Boolean,
     val tls: String?, val alpn: String?, val ja3: String?, val plain: Boolean,
-    val http: String?, val ua: String?, val connectMs: Long
+    val http: String?, val ua: String?, val connectMs: Long,
+    val flags: List<String>, val pktUp: Int, val pktDown: Int
 ) {
+    val suspicious get() = flags.isNotEmpty()
     val blocked get() = reason != null
     val active get() = end == 0L && reason == null
     val target get() = domain ?: ip
@@ -77,7 +82,8 @@ data class ConnView(
 data class AppStat(
     val uid: Int, val app: String, val conns: Int, val blocked: Int, val hidden: Int,
     val up: Long, val down: Long, val hiddenUp: Long, val lastSeen: Long,
-    val domains: List<String>, val trackers: List<String>, val countries: List<String>, val plain: Int
+    val domains: List<String>, val trackers: List<String>, val countries: List<String>, val plain: Int,
+    val suspicious: Int, val flagKinds: List<Pair<String, Int>>
 )
 
 private class Agg(val uid: Int, val app: String) {
@@ -85,6 +91,8 @@ private class Agg(val uid: Int, val app: String) {
     val domains = LinkedHashMap<String, Int>()
     val trackers = LinkedHashSet<String>()
     val countries = LinkedHashMap<String, Int>()
+    var suspicious = 0
+    val flags = LinkedHashMap<String, Int>()
 }
 
 object ConnLog {
@@ -102,12 +110,13 @@ object ConnLog {
     class Totals(
         val total: Long = 0, val blocked: Long = 0, val hidden: Long = 0, val active: Int = 0,
         val dns: Long = 0, val ads: Long = 0, val trackers: Long = 0, val plain: Long = 0,
-        val up: Long = 0, val down: Long = 0
+        val up: Long = 0, val down: Long = 0, val suspicious: Long = 0
     )
     private val _totals = MutableStateFlow(Totals())
     val totals: StateFlow<Totals> = _totals
     private var tTotal = 0L; private var tBlocked = 0L; private var tHidden = 0L; private var tDns = 0L
     private var tAds = 0L; private var tTrackers = 0L; private var tPlain = 0L; private var tUp = 0L; private var tDown = 0L
+    private var tSusp = 0L
 
     /** سرعة لحظية: آخر 60 ثانية (رفع، تنزيل) بالبايت/ثانية. */
     private val _speed = MutableStateFlow<List<Pair<Long, Long>>>(List(60) { 0L to 0L })
@@ -132,6 +141,7 @@ object ConnLog {
         c.domain?.let { a.domains[it] = (a.domains[it] ?: 0) + 1 }
         c.company?.let { if (c.tracker) a.trackers.add(it) }
         c.cc?.let { a.countries[it] = (a.countries[it] ?: 0) + 1 }
+        if (c.flags.isNotEmpty()) { tSusp++; a.suspicious++; c.flags.forEach { f -> a.flags[f] = (a.flags[f] ?: 0) + 1 } }
         dirty = true
         if (c.blocked) {
             val dup = buf.take(60).firstOrNull {
@@ -172,9 +182,21 @@ object ConnLog {
 
     @Synchronized fun touch() { dirty = true }
 
+    /** يضيف مؤشرات مشبوهة لاتصال موجود. */
+    @Synchronized
+    fun flag(c: Conn, list: List<String>) {
+        val fresh = list.filter { it !in c.flags }
+        if (fresh.isEmpty()) return
+        if (c.flags.isEmpty()) { tSusp++; agg[c.uid]?.let { it.suspicious++ } }
+        c.flags += fresh
+        agg[c.uid]?.let { a -> fresh.forEach { f -> a.flags[f] = (a.flags[f] ?: 0) + 1 } }
+        dirty = true
+    }
+
     @Synchronized
     fun finished(c: Conn) {
         if (c.recorded) return
+        runCatching { flag(c, Behavior.onFinish(c)) }
         c.recorded = true
         dirty = true
         onFinished?.invoke(c)
@@ -205,15 +227,16 @@ object ConnLog {
             AppStat(it.uid, it.app, it.conns, it.blocked, it.hidden, it.up, it.down, it.hiddenUp, it.last,
                 it.domains.entries.sortedByDescending { e -> e.value }.take(300).map { e -> e.key },
                 it.trackers.toList(),
-                it.countries.entries.sortedByDescending { e -> e.value }.map { e -> e.key }, it.plain)
+                it.countries.entries.sortedByDescending { e -> e.value }.map { e -> e.key }, it.plain,
+                it.suspicious, it.flags.entries.sortedByDescending { e -> e.value }.map { e -> e.key to e.value })
         }.sortedByDescending { it.lastSeen }
-        _totals.value = Totals(tTotal, tBlocked, tHidden, buf.count { it.active }, tDns, tAds, tTrackers, tPlain, tUp, tDown)
+        _totals.value = Totals(tTotal, tBlocked, tHidden, buf.count { it.active }, tDns, tAds, tTrackers, tPlain, tUp, tDown, tSusp)
     }
 
     @Synchronized
     fun clear() {
         buf.clear(); agg.clear()
-        tTotal = 0; tBlocked = 0; tHidden = 0; tDns = 0; tAds = 0; tTrackers = 0; tPlain = 0; tUp = 0; tDown = 0
+        tTotal = 0; tBlocked = 0; tHidden = 0; tDns = 0; tAds = 0; tTrackers = 0; tPlain = 0; tUp = 0; tDown = 0; tSusp = 0
         dirty = true; publish()
     }
 }

@@ -52,7 +52,11 @@ object AppInfo {
         "android.permission.PACKAGE_USAGE_STATS" to SensitivePerm("usage", "إحصائيات الاستخدام", 6)
     )
 
-    fun report(ctx: Context, pkg: String): AppReport? {
+    fun report(ctx: Context, pkg: String): AppReport? = try { reportUnsafe(ctx, pkg) } catch (t: Throwable) {
+        Crash.error("report:$pkg", t); null
+    }
+
+    private fun reportUnsafe(ctx: Context, pkg: String): AppReport? {
         val pm = ctx.packageManager
         val pi: PackageInfo = try {
             if (Build.VERSION.SDK_INT >= 33)
@@ -72,19 +76,14 @@ object AppInfo {
             if (isGranted || (special && req[i] == "android.permission.QUERY_ALL_PACKAGES")) granted += sp
         }
 
+        // ملاحظة: من أندرويد 12، قراءة إعدادات النظام المخفية ترمي SecurityException وتطفي التطبيق،
+        // فنستخدم الواجهات العامة فقط، وكل قراءة محمية.
         val special = ArrayList<String>()
-        val acc = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-        if (acc.split(':').any { it.startsWith("$pkg/") }) special += "خدمة إمكانية الوصول (تقرأ الشاشة وتتحكم بيها)"
-        val nl = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: ""
-        if (nl.split(':').any { it.startsWith("$pkg/") }) special += "قراءة كل الإشعارات"
-        runCatching {
-            val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
-            if (dpm.activeAdmins?.any { it.packageName == pkg } == true) special += "مدير الجهاز"
-        }
-        val ime = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
-        if (ime.startsWith("$pkg/")) special += "لوحة المفاتيح الافتراضية (تشوف كل شي تكتبه)"
-        val vpnPkg = Settings.Secure.getString(ctx.contentResolver, "always_on_vpn_app") ?: ""
-        if (vpnPkg == pkg) special += "VPN دائم التشغيل"
+        if (SystemState.accessibilityPkgs(ctx).contains(pkg)) special += "خدمة إمكانية الوصول (تقرأ الشاشة وتتحكم بيها)"
+        if (SystemState.notificationListenerPkgs(ctx).contains(pkg)) special += "قراءة كل الإشعارات"
+        if (SystemState.adminPkgs(ctx).contains(pkg)) special += "مدير الجهاز"
+        if (SystemState.keyboardPkg(ctx) == pkg) special += "لوحة المفاتيح الافتراضية (تشوف كل شي تكتبه)"
+        if (SystemState.smsPkg(ctx) == pkg) special += "تطبيق الرسائل الافتراضي (يقرأ كل الرسائل)"
 
         val installer = runCatching {
             if (Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName

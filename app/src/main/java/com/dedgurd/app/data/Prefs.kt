@@ -61,6 +61,7 @@ object Prefs {
     var pcap: Boolean get() = b("pcap", false); set(v) = put("pcap", v)
     var alertUpload: Boolean get() = b("alert_upload", true); set(v) = put("alert_upload", v)
     var alertCountry: Boolean get() = b("alert_country", true); set(v) = put("alert_country", v)
+    var alertSuspicious: Boolean get() = b("alert_susp", true); set(v) = put("alert_susp", v)
 
     private fun i(k: String, def: Int) = sp.getInt(k, def)
     private fun putI(k: String, v: Int) { sp.edit().putInt(k, v).apply(); bump() }

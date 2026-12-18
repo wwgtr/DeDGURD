@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dedgurd.app.data.Apps
+import com.dedgurd.app.data.Crash
 import com.dedgurd.app.data.Prefs
 import com.dedgurd.app.vpn.FirewallVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,6 +70,7 @@ private val navItems = listOf(
     NavItem("الرئيسية", Icons.Rounded.Shield),
     NavItem("التطبيقات", Icons.Rounded.Apps),
     NavItem("الاتصالات", Icons.Rounded.SwapVert),
+    NavItem("الفحص", Icons.Rounded.Security),
     NavItem("التحليل", Icons.Rounded.Insights),
     NavItem("الإعدادات", Icons.Rounded.Tune)
 )
@@ -118,7 +120,8 @@ private fun Root(onExit: () -> Unit) {
                             0 -> HomeScreen(openApp = { detailUid = it }, goTo = { tab = it })
                             1 -> AppsScreen(openApp = { detailUid = it })
                             2 -> ConnScreen(openApp = { detailUid = it })
-                            3 -> InsightsScreen(openApp = { detailUid = it })
+                            3 -> ScanScreen(openApp = { detailUid = it })
+                            4 -> InsightsScreen(openApp = { detailUid = it })
                             else -> SettingsScreen()
                         }
                     }
@@ -131,6 +134,8 @@ private fun Root(onExit: () -> Unit) {
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) { BottomNav(tab) { tab = it } }
         }
+        val crash by Crash.pending.collectAsState()
+        crash?.let { rep -> CrashDialog(rep) { Crash.markSeen() } }
         if (askExit) ExitDialog(
             running = running,
             onDismiss = { askExit = false },
@@ -194,5 +199,37 @@ private fun ExitDialog(running: Boolean, onDismiss: () -> Unit, onExit: () -> Un
                 TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = TextLo) }
             }
         }
+    )
+}
+
+@Composable
+private fun CrashDialog(r: Crash.Report, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val firstLine = remember(r) {
+        r.text.lineSequence().dropWhile { !it.startsWith("-") }.drop(1).firstOrNull { it.isNotBlank() }?.take(160) ?: ""
+    }
+    AlertDialog(
+        onDismissRequest = onDone,
+        containerColor = Surface1,
+        shape = RoundedCornerShape(24.dp),
+        icon = { IconCircle(Icons.Rounded.BugReport, Danger, 48.dp) },
+        title = { Text("التطبيق تعطل المرة الماضية", color = TextHi, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("انحفظ تقرير كامل بمجلد التنزيلات:", color = TextLo)
+                Text("Download/DeDGURD/DeDGURD-${r.name}", color = Cyan, style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                Text(firstLine, color = Danger, style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Spacer(Modifier.height(8.dp))
+                Text("ارسله حتى ينصلح السبب.", color = TextLo, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { shareFile(ctx, r.file, "text/plain", "مشاركة تقرير التعطل"); onDone() }, shape = RoundedCornerShape(14.dp)) {
+                Text("مشاركة التقرير")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("لاحقاً", color = TextLo) } }
     )
 }

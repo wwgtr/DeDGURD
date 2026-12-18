@@ -122,19 +122,24 @@ fun HomeScreen(openApp: (Int) -> Unit, goTo: (Int) -> Unit) {
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile("خفية", totals.hidden.toString(), Violet, Icons.Rounded.VisibilityOff, Modifier.weight(1f)) { goTo(2) }
-            StatTile("متتبعات", totals.trackers.toString(), Warn, Icons.Rounded.TrackChanges, Modifier.weight(1f)) { goTo(3) }
+            StatTile("متتبعات", totals.trackers.toString(), Warn, Icons.Rounded.TrackChanges, Modifier.weight(1f)) { goTo(4) }
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile("غير مشفرة", totals.plain.toString(), Color(0xFFFF8A3D), Icons.Rounded.LockOpen, Modifier.weight(1f)) { goTo(2) }
             StatTile("إعلانات محجوبة", totals.ads.toString(), Mint, Icons.Rounded.Flag, Modifier.weight(1f)) { goTo(2) }
         }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile("سلوك مشبوه", totals.suspicious.toString(), Danger, Icons.Rounded.Report, Modifier.weight(1f)) { goTo(2) }
+            StatTile("فحص الجهاز", "افتح", Cyan, Icons.Rounded.Security, Modifier.weight(1f)) { goTo(3) }
+        }
 
         UsagePermissionCard()
 
         // ---------- الأخطر
-        val risky = stats.filter { it.uid >= 10000 && (it.hidden > 0 || it.trackers.isNotEmpty() || it.plain > 0) }
-            .sortedByDescending { it.hidden * 3 + it.trackers.size * 5 + it.plain * 4 + (it.hiddenUp / 1048576).toInt() * 6 }
+        val risky = stats.filter { it.uid >= 10000 && (it.hidden > 0 || it.trackers.isNotEmpty() || it.plain > 0 || it.suspicious > 0) }
+            .sortedByDescending { it.suspicious * 6 + it.hidden * 3 + it.trackers.size * 5 + it.plain * 4 + (it.hiddenUp / 1048576).toInt() * 6 }
             .take(6)
         if (risky.isNotEmpty()) {
             SectionTitle("تحت المراقبة")
@@ -150,7 +155,8 @@ fun HomeScreen(openApp: (Int) -> Unit, goTo: (Int) -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(s.app, color = TextHi, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                             Text(buildString {
-                                if (s.hidden > 0) append("${s.hidden} خفي")
+                                if (s.suspicious > 0) append("${s.suspicious} مشبوه")
+                                if (s.hidden > 0) { if (isNotEmpty()) append("  •  "); append("${s.hidden} خفي") }
                                 if (s.trackers.isNotEmpty()) { if (isNotEmpty()) append("  •  "); append("${s.trackers.size} متتبع") }
                                 if (s.hiddenUp > 0) { if (isNotEmpty()) append("  •  "); append("رفع خفي ${Fmt.bytes(s.hiddenUp)}") }
                             }, color = TextLo, style = MaterialTheme.typography.labelSmall, maxLines = 1)

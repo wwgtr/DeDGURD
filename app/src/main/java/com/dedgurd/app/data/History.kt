@@ -14,17 +14,19 @@ object History {
     private val queue = LinkedBlockingQueue<ContentValues>()
     @Volatile private var started = false
 
-    private class Helper(ctx: Context) : SQLiteOpenHelper(ctx, "history.db", null, 1) {
+    private class Helper(ctx: Context) : SQLiteOpenHelper(ctx, "history.db", null, 2) {
         override fun onCreate(d: SQLiteDatabase) {
             d.execSQL("""CREATE TABLE conn(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, dur INTEGER, uid INTEGER, app TEXT,
                 proto TEXT, domain TEXT, ip TEXT, port INTEGER, cc TEXT, org TEXT, company TEXT,
                 category TEXT, tracker INTEGER, up INTEGER, down INTEGER, reason TEXT, hidden INTEGER,
-                screen_off INTEGER, fg TEXT, net TEXT, tls TEXT, plain INTEGER, http TEXT)""")
+                screen_off INTEGER, fg TEXT, net TEXT, tls TEXT, plain INTEGER, http TEXT, flags TEXT)""")
             d.execSQL("CREATE INDEX i_ts ON conn(ts)")
             d.execSQL("CREATE INDEX i_uid ON conn(uid, ts)")
         }
-        override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+        override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {
+            if (o < 2) runCatching { d.execSQL("ALTER TABLE conn ADD COLUMN flags TEXT") }
+        }
     }
 
     fun init(ctx: Context) {
@@ -47,6 +49,7 @@ object History {
             put("hidden", if (c.hidden) 1 else 0); put("screen_off", if (c.screenOff) 1 else 0)
             put("fg", c.foreground); put("net", c.net); put("tls", c.tls)
             put("plain", if (c.plain) 1 else 0); put("http", c.http)
+            put("flags", if (c.flags.isEmpty()) null else c.flags.joinToString("|"))
         })
     }
 
@@ -141,6 +144,33 @@ object History {
     fun orgs(days: Int, uid: Int? = null) = group("org", " AND proto != 'DNS'", days, uid)
     fun domains(days: Int, uid: Int? = null) = group("domain", "", days, uid)
 
+    /** عدد مرات كل مؤشر مشبوه، وعدد التطبيقات. */
+    fun flagCounts(days: Int, uid: Int? = null): List<Group> {
+        if (!started) return emptyList()
+        val since = System.currentTimeMillis() - days * 86400_000L
+        val sql = "SELECT flags, uid FROM conn WHERE ts > ? AND flags IS NOT NULL" + if (uid != null) " AND uid = ?" else ""
+        val args = if (uid != null) arrayOf(since.toString(), uid.toString()) else arrayOf(since.toString())
+        val cnt = HashMap<String, Int>(); val apps = HashMap<String, HashSet<Int>>()
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) for (f in c.getString(0).split('|')) {
+                cnt[f] = (cnt[f] ?: 0) + 1; apps.getOrPut(f) { HashSet() }.add(c.getInt(1))
+            }
+        }
+        return cnt.entries.sortedByDescending { it.value }.map { Group(it.key, it.key, it.value, 0, 0, apps[it.key]?.size ?: 0) }
+    }
+
+    /** التطبيقات الأكثر بمؤشرات مشبوهة. */
+    fun suspiciousApps(days: Int): List<Group> {
+        if (!started) return emptyList()
+        val since = System.currentTimeMillis() - days * 86400_000L
+        val out = ArrayList<Group>()
+        db.rawQuery("SELECT uid, app, COUNT(*), SUM(reason IS NOT NULL), SUM(up+down) FROM conn WHERE ts > ? AND flags IS NOT NULL GROUP BY uid ORDER BY COUNT(*) DESC LIMIT 50",
+            arrayOf(since.toString())).use { c ->
+            while (c.moveToNext()) out += Group(c.getInt(0).toString(), c.getString(1) ?: "?", c.getInt(2), c.getInt(3), c.getLong(4), 1)
+        }
+        return out
+    }
+
     /** الدول اللي سبق واتصل بيها كل تطبيق (حتى ننبه على دولة جديدة). */
     fun knownCountries(): HashMap<Int, HashSet<String>> {
         val m = HashMap<Int, HashSet<String>>()
@@ -157,9 +187,9 @@ object History {
         val since = System.currentTimeMillis() - days * 86400_000L
         f.bufferedWriter().use { w ->
             w.write("\uFEFF")
-            w.write("time,app,uid,protocol,domain,ip,port,country,network_owner,company,category,tracker,upload,download,duration_ms,blocked_reason,hidden,screen_off,foreground,net,tls,plain_http,http\n")
+            w.write("time,app,uid,protocol,domain,ip,port,country,network_owner,company,category,tracker,upload,download,duration_ms,blocked_reason,hidden,screen_off,foreground,net,tls,plain_http,http,suspicious_flags\n")
             val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-            db.rawQuery("SELECT ts,app,uid,proto,domain,ip,port,cc,org,company,category,tracker,up,down,dur,reason,hidden,screen_off,fg,net,tls,plain,http FROM conn WHERE ts > ? ORDER BY ts",
+            db.rawQuery("SELECT ts,app,uid,proto,domain,ip,port,cc,org,company,category,tracker,up,down,dur,reason,hidden,screen_off,fg,net,tls,plain,http,flags FROM conn WHERE ts > ? ORDER BY ts",
                 arrayOf(since.toString())).use { c ->
                 while (c.moveToNext()) {
                     val cols = ArrayList<String>()

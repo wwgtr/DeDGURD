@@ -36,6 +36,8 @@ fun InsightsScreen(openApp: (Int) -> Unit) {
     val trackers by produceState(emptyList<History.Group>(), days, tick) { value = withContext(Dispatchers.IO) { History.trackers(days) } }
     val orgs by produceState(emptyList<History.Group>(), days, tick) { value = withContext(Dispatchers.IO) { History.orgs(days) } }
     val usage = rememberUsage(period)
+    val flags by produceState(emptyList<History.Group>(), days, tick) { value = withContext(Dispatchers.IO) { History.flagCounts(days) } }
+    val suspApps by produceState(emptyList<History.Group>(), days, tick) { value = withContext(Dispatchers.IO) { History.suspiciousApps(days) } }
     val trackerNames = remember(trackers) { trackers.map { it.key }.toSet() }
 
     LazyColumn(Modifier.fillMaxSize()) {
@@ -73,6 +75,31 @@ fun InsightsScreen(openApp: (Int) -> Unit) {
                             if (night > 0) {
                                 Spacer(Modifier.height(8.dp))
                                 Text("$night اتصال خفي بين 12 و 6 الفجر", color = Violet, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (flags.isNotEmpty()) {
+                            SectionTitle("مؤشرات السلوك المخفي")
+                            Panel(Modifier.fillMaxWidth()) {
+                                val mx = flags.maxOf { it.conns }.coerceAtLeast(1)
+                                flags.forEach { g ->
+                                    MeterRow(g.label, "${g.conns}", g.conns.toFloat() / mx, androidx.compose.ui.graphics.Color(0xFFFF5FA2), "${g.apps} تطبيق")
+                                }
+                            }
+                        }
+                        if (suspApps.isNotEmpty()) {
+                            SectionTitle("أكثر التطبيقات سلوكاً مشبوهاً")
+                            Panel(Modifier.fillMaxWidth()) {
+                                suspApps.take(8).forEachIndexed { i, g ->
+                                    if (i > 0) HorizontalDivider(color = Line)
+                                    val u = g.key.toIntOrNull() ?: -1
+                                    Row(Modifier.fillMaxWidth().clickable { if (u >= 0) openApp(u) }.padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        AppIcon(com.dedgurd.app.data.Apps.packagesForUid(LocalContext.current, u).firstOrNull(), 32.dp)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(g.label, color = TextHi, modifier = Modifier.weight(1f), maxLines = 1)
+                                        Tag("${g.conns} مؤشر", androidx.compose.ui.graphics.Color(0xFFFF5FA2))
+                                    }
+                                }
                             }
                         }
                         SectionTitle("ملخص")

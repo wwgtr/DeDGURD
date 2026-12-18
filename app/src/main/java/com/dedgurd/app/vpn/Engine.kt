@@ -6,8 +6,10 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.dedgurd.app.data.Apps
+import com.dedgurd.app.data.Behavior
 import com.dedgurd.app.data.Conn
 import com.dedgurd.app.data.ConnLog
+import com.dedgurd.app.data.Crash
 import com.dedgurd.app.data.Foreground
 import com.dedgurd.app.data.Geo
 import com.dedgurd.app.data.History
@@ -101,7 +103,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             woken.set(false)
             while (true) {
                 val p = inbox.poll() ?: break
-                try { onPacket(p) } catch (e: Exception) { Log.w(TAG, "packet", e) }
+                try { onPacket(p) } catch (e: Throwable) { Crash.error("engine-packet", e) }
             }
             try {
                 val it = selector.selectedKeys().iterator()
@@ -114,14 +116,14 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                             is UdpSession -> a.onKey()
                             is DnsQuery -> a.onKey()
                         }
-                    } catch (e: Exception) { Log.w(TAG, "key", e) }
+                    } catch (e: Throwable) { Crash.error("engine-key", e) }
                 }
-            } catch (e: Exception) { Log.w(TAG, "select", e) }
-            if (reevaluate) { reevaluate = false; try { doReevaluate() } catch (e: Exception) { Log.w(TAG, "reeval", e) } }
+            } catch (e: Throwable) { Crash.error("engine-select", e) }
+            if (reevaluate) { reevaluate = false; try { doReevaluate() } catch (e: Throwable) { Crash.error("engine-rules", e) } }
             val t = now()
-            if (t - lastTimer >= 250) { lastTimer = t; try { timers(t) } catch (e: Exception) { Log.w(TAG, "timer", e) } }
-            if (t - lastPublish >= 700) { lastPublish = t; ConnLog.publish() }
-            if (t - lastSpeed >= 1000) { lastSpeed = t; ConnLog.speedTick() }
+            if (t - lastTimer >= 250) { lastTimer = t; try { timers(t) } catch (e: Throwable) { Crash.error("engine-timer", e) } }
+            if (t - lastPublish >= 700) { lastPublish = t; try { ConnLog.publish() } catch (e: Throwable) { Crash.error("publish", e) } }
+            if (t - lastSpeed >= 1000) { lastSpeed = t; try { ConnLog.speedTick() } catch (e: Throwable) { Crash.error("speed", e) } }
         }
         // تنظيف
         tcp.values.toList().forEach { it.abort() }
@@ -167,6 +169,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
 
     /** رفع البيانات + كشف رفع مشبوه بالخلفية. */
     private fun up(c: Conn, n: Int) {
+        c.pktUp++
         ConnLog.bytes(c, n, 0)
         if (!c.hidden || c.uid < Process.FIRST_APPLICATION_UID) return
         val t = now()
@@ -225,6 +228,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val uid = owner(Packets.TCP, ip.src, t.srcPort, ip.dst, t.dstPort)
         val c = newConn(uid, "TCP", dstIp, t.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
+        runCatching { c.flags += Behavior.onConnection(c) }
         val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6)
         if (reason != null) {
             c.reason = reason; c.end = System.currentTimeMillis()
@@ -236,6 +240,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val s = TcpSession(k, ip.src, t.srcPort, ip.dst, t.dstPort, t.seq, t.mss, t.window, c)
         tcp[k] = s
         ConnLog.add(c); Alerts.onConn(svc, c); checkCountry(c)
+        if (c.flags.isNotEmpty()) Alerts.suspicious(svc, c)
         try { s.open() } catch (e: Exception) { s.fail("تعذر فتح الاتصال: ${e.message}") }
     }
 
@@ -350,6 +355,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         private fun sniff(b: ByteArray, off: Int, len: Int): Boolean {
             var host: String? = null
             val ch = Inspect.clientHello(b, off, len)
+            var isHttp = false
             if (ch != null) {
                 host = ch.sni
                 conn.domainSource = "SNI"
@@ -358,6 +364,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             } else {
                 val h = Inspect.http(b, off, len)
                 if (h != null) {
+                    isHttp = true
                     host = h.host
                     conn.domainSource = "HTTP"
                     conn.http = h.request
@@ -365,6 +372,8 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                     ConnLog.plain(conn)
                 }
             }
+            runCatching { ConnLog.flag(conn, Behavior.onPayload(conn, ch != null, ch?.sni, ch?.ech == true, isHttp)) }
+            if (ch?.ech == true) conn.domainSource = "ECH"
             if (host == null) return true
             ConnLog.domainFound(conn, host)
             val r = Rules.domainReason(host) ?: return true
@@ -421,6 +430,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             while (off < n) {
                 val l = minOf(mss, n - off)
                 write(pkt(sndNxt, Packets.ACK or Packets.PSH, arr, off, l))
+                conn.pktDown++
                 sndNxt += l; off += l
             }
             lastSend = now()
@@ -539,6 +549,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val dstIp = ip.dst.hostAddress ?: "?"
         val c = newConn(uid, if (u.dstPort == 443) "QUIC" else "UDP", dstIp, u.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
+        runCatching { c.flags += Behavior.onConnection(c) }
         val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6)
         if (r != null) {
             c.reason = r; c.end = System.currentTimeMillis()
@@ -552,6 +563,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         }
         udp[k] = s
         ConnLog.add(c); Alerts.onConn(svc, c); checkCountry(c)
+        if (c.flags.isNotEmpty()) Alerts.suspicious(svc, c)
         s.send(b, u.dataOff, u.dataLen)
     }
 
@@ -585,6 +597,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                     val n = ch.read(readBuf)
                     if (n <= 0) break
                     write(Packets.udp(rem, remPort, app, appPort, readBuf.array(), 0, n))
+                    conn.pktDown++
                     ConnLog.bytes(conn, 0, n)
                     lastAct = now()
                 }
@@ -615,6 +628,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val c = newConn(uid, "DNS", ip.dst.hostAddress ?: "?", 53, q.name)
         c.domainSource = "DNS"
         c.extra = Dns.typeName(q.type)
+        runCatching { c.flags += Behavior.onDns(c, q.name, q.type) }
         val ar = Rules.appReason(uid)
         val dr = if (ar == null) Rules.domainReason(q.name) else null
         val reply: ByteArray? = when {
@@ -631,6 +645,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             write(Packets.udp(ip.dst, 53, ip.src, u.srcPort, reply, 0, reply.size))
             return
         }
+        if (c.flags.isNotEmpty()) Alerts.suspicious(svc, c)
         val dq = DnsQuery(ip.src, u.srcPort, ip.dst, query, q, c)
         try { dq.open(); dq.send() } catch (e: Exception) { dq.close(); return }
         ConnLog.add(c)

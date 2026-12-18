@@ -50,8 +50,8 @@ fun ConnScreen(openApp: (Int) -> Unit) {
     val shown = remember(entries, filter, query) {
         entries.filter { c ->
             when (filter) {
-                1 -> c.active; 2 -> c.blocked; 3 -> c.hidden; 4 -> c.tracker; 5 -> c.plain
-                6 -> c.proto == "DNS"; else -> true
+                1 -> c.active; 2 -> c.blocked; 3 -> c.hidden; 4 -> c.suspicious; 5 -> c.tracker; 6 -> c.plain
+                7 -> c.proto == "DNS"; else -> true
             } && (query.isBlank() || c.app.contains(query, true) || (c.domain?.contains(query, true) == true) ||
                 c.ip.contains(query) || (c.company?.contains(query, true) == true) || (c.org?.contains(query, true) == true))
         }
@@ -75,7 +75,7 @@ fun ConnScreen(openApp: (Int) -> Unit) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val chips = listOf("الكل" to TextHi, "نشطة" to Mint, "محظورة" to Danger, "خفية" to Violet,
-                "متتبعات" to Warn, "غير مشفرة" to Color(0xFFFF8A3D), "DNS" to Cyan)
+                "مشبوهة" to Color(0xFFFF5FA2), "متتبعات" to Warn, "غير مشفرة" to Color(0xFFFF8A3D), "DNS" to Cyan)
             chips.forEachIndexed { i, (t, c) ->
                 FilterChip(filter == i, { filter = i }, label = { Text(t) },
                     colors = FilterChipDefaults.filterChipColors(selectedContainerColor = c.copy(alpha = 0.16f), selectedLabelColor = c),
@@ -191,6 +191,7 @@ fun ConnRow(c: ConnView, showApp: Boolean, onClick: () -> Unit) {
             Text(Fmt.time(c.start), color = TextLo, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.height(3.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (c.suspicious) Tag("مشبوه", Color(0xFFFF5FA2))
                 if (c.tracker && !c.blocked) Tag("متتبع", Warn)
                 if (c.plain) Tag("مكشوف", Color(0xFFFF8A3D))
                 when {
@@ -250,11 +251,19 @@ fun ConnSheet(c: ConnView, onDismiss: () -> Unit, openApp: ((Int) -> Unit)?) {
                 Spacer(Modifier.height(10.dp))
                 Text("سبب الحظر: $it", color = statusColor(c), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
             }
+            if (c.flags.isNotEmpty()) SheetSection("مؤشرات مشبوهة", Icons.Rounded.Report, Color(0xFFFF5FA2)) {
+                c.flags.forEach { f ->
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text(f, color = TextHi, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        com.dedgurd.app.data.Behavior.explain[f]?.let { Text(it, color = TextLo, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+            }
 
             SheetSection("الوجهة", Icons.Rounded.Public, Cyan) {
                 KV("النطاق", c.domain ?: "غير معروف" + if (c.proto != "DNS") " (اتصال مباشر بـ IP)" else "")
                 if (c.domainSource.isNotEmpty()) KV("عرفناه من", when (c.domainSource) {
-                    "SNI" -> "TLS SNI (من الاتصال نفسه)"; "HTTP" -> "ترويسة Host"; else -> "استعلام DNS سابق" })
+                    "SNI" -> "TLS SNI (من الاتصال نفسه)"; "HTTP" -> "ترويسة Host"; "ECH" -> "مشفر (ECH)، من DNS فقط"; else -> "استعلام DNS سابق" })
                 c.company?.let { KV("الجهة", it + (c.category?.let { k -> "  •  $k" } ?: "")) }
                 KV("العنوان", if (c.proto == "DNS") "${c.ip} (خادم DNS)" else c.ip)
                 if (c.org != null) KV("مالك الخادم", c.org + if (c.asn > 0) "  (AS${c.asn})" else "")
@@ -285,6 +294,7 @@ fun ConnSheet(c: ConnView, onDismiss: () -> Unit, openApp: ((Int) -> Unit)?) {
                 KV("المدة", if (c.end > 0) Fmt.duration(c.end - c.start) else if (c.blocked) "انرفض فوراً" else "مستمر")
                 KV("رفع", Fmt.bytes(c.up))
                 KV("تنزيل", Fmt.bytes(c.down))
+                if (c.pktUp + c.pktDown > 0) KV("الحزم", "${c.pktUp} صادرة  •  ${c.pktDown} واردة")
                 if (c.end > c.start && c.down > 0) KV("متوسط السرعة", Fmt.bytes(c.down * 1000 / (c.end - c.start).coerceAtLeast(1)) + "/ث")
                 if (c.count > 1) KV("التكرار", "${c.count} مرة")
             }
