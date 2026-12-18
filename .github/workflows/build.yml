@@ -64,6 +64,15 @@ jobs:
           cp app/build/outputs/apk/release/*.apk out/DeDGURD-v1.0.${{ github.run_number }}.apk
           ls -la out
 
+      - name: Signing fingerprint
+        id: sig
+        run: |
+          AS=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
+          FP=$($AS verify --print-certs out/*.apk | grep -m1 "SHA-256 digest" | awk '{print $NF}')
+          echo "SHA-256: $FP"
+          if [ -n "$KEYSTORE_FILE" ]; then KIND="مفتاح ثابت (التحديث فوگ النسخة السابقة يشتغل)"; else KIND="مفتاح مؤقت (لازم تحذف النسخة القديمة)"; fi
+          { echo "notes<<EOF"; echo "التوقيع: $KIND"; echo ""; echo "SHA-256: \`$FP\`"; echo "EOF"; } >> $GITHUB_OUTPUT
+
       - uses: actions/upload-artifact@v4
         with:
           name: DeDGURD-apk
@@ -76,3 +85,4 @@ jobs:
           name: DeDGURD v1.0.${{ github.run_number }}
           files: out/*.apk
           make_latest: true
+          body: ${{ steps.sig.outputs.notes }}
