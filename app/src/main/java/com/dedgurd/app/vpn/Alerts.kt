@@ -44,6 +44,7 @@ object Alerts {
     fun upload(ctx: Context, c: Conn, bytes: Long) {
         val mb = "%.1f".format(bytes / 1048576.0)
         show(ctx, c, "رفع مشبوه: $mb ميگا بالخلفية", newApp = false, idOffset = 20000)
+        Apps.packagesForUid(ctx, c.uid).firstOrNull()?.let { com.dedgurd.app.data.PrivMonitor.autoKill(it) }
     }
 
     private val lastSusp = HashMap<String, Long>()
@@ -73,6 +74,7 @@ object Alerts {
         if (now - (lastSusp[key] ?: 0L) < 30 * 60_000L) return
         lastSusp[key] = now
         show(ctx, c, "سلوك مشبوه: $hit", newApp = false, idOffset = 60000)
+        Apps.packagesForUid(ctx, c.uid).firstOrNull()?.let { com.dedgurd.app.data.PrivMonitor.autoKill(it) }
     }
 
     private val SERIOUS = setOf(
@@ -82,6 +84,18 @@ object Alerts {
     )
 
     private val lastLeak = HashMap<Int, Long>()
+
+    /** تطبيق جديد انحظر لحظة تنصيبه. */
+    fun newAppBlocked(ctx: Context, pkg: String, uid: Int) {
+        val label = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).loadLabel(ctx.packageManager).toString() }.getOrDefault(pkg)
+        val id = 110000 + uid % 20000
+        val allow = PendingIntent.getBroadcast(ctx, id, Intent(ctx, ActionReceiver::class.java).setAction(ActionReceiver.ALLOW)
+            .putExtra("uid", uid).putExtra("nid", id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(ctx, DeDApp.CHANNEL_ALERTS).setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("تطبيق جديد انحظر: $label").setContentText("ما يگدر يتصل بالإنترنت لحد ما تسمحله")
+            .addAction(Notification.Action.Builder(null, "اسمح", allow).build()).setAutoCancel(true).build()
+        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(id, n) }
+    }
 
     /** تسريب بيانات شخصية مكشوف. */
     fun leak(ctx: Context, c: Conn, kinds: List<String>) {

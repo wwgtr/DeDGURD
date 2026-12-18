@@ -7,3 +7,7 @@
 -keep class org.bouncycastle.operator.** { *; }
 -dontwarn org.bouncycastle.**
 -dontwarn javax.naming.**
+
+# Shizuku: نستدعي newProcess بالانعكاس
+-keep class rikka.shizuku.** { *; }
+-keep class moe.shizuku.** { *; }

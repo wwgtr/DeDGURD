@@ -95,6 +95,7 @@ private fun Root(onExit: () -> Unit) {
     var askExit by remember { mutableStateOf(false) }
     var xrayId by rememberSaveable { mutableLongStateOf(-1L) }
     var askStop by remember { mutableStateOf(false) }
+    var showPowers by rememberSaveable { mutableStateOf(false) }
     val open by MainActivity.openUid.collectAsState()
     LaunchedEffect(open) { if (open >= 0) { detailUid = open; MainActivity.openUid.value = -1 } }
     val openX by MainActivity.openXray.collectAsState()
@@ -120,7 +121,8 @@ private fun Root(onExit: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = xrayId >= 0) { xrayId = -1 }
+    BackHandler(enabled = showPowers) { showPowers = false }
+    BackHandler(enabled = xrayId >= 0 && !showPowers) { xrayId = -1 }
     BackHandler(enabled = detailUid >= 0 && xrayId < 0) { detailUid = -1 }
     BackHandler(enabled = detailUid < 0 && xrayId < 0 && tab != 0) { tab = 0 }
     BackHandler(enabled = detailUid < 0 && xrayId < 0 && tab == 0) { askExit = true }
@@ -131,12 +133,13 @@ private fun Root(onExit: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Bg)) {
             Box(Modifier.fillMaxSize().statusBarsPadding()) {
                 AnimatedContent(
-                    targetState = if (xrayId >= 0) -2 else if (detailUid >= 0) 100 + detailUid else tab,
+                    targetState = if (showPowers) -3 else if (xrayId >= 0) -2 else if (detailUid >= 0) 100 + detailUid else tab,
                     transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
                     label = "screen"
                 ) { key ->
-                    Box(Modifier.fillMaxSize().padding(bottom = if (key >= 100 || key == -2) 0.dp else 84.dp)) {
-                        if (key == -2) XRayReportScreen(xrayId, onBack = { xrayId = -1 }, openApp = { xrayId = -1; detailUid = it })
+                    Box(Modifier.fillMaxSize().padding(bottom = if (key >= 100 || key == -2 || key == -3) 0.dp else 84.dp)) {
+                        if (key == -3) PowersScreen(onBack = { showPowers = false }, openApp = { showPowers = false; detailUid = it })
+                        else if (key == -2) XRayReportScreen(xrayId, onBack = { xrayId = -1 }, openApp = { xrayId = -1; detailUid = it })
                         else if (key >= 100) AppDetail(key - 100, openXray = { xrayId = it }) { detailUid = -1 }
                         else when (key) {
                             0 -> HomeScreen(openApp = { detailUid = it }, goTo = { tab = it })
@@ -144,13 +147,13 @@ private fun Root(onExit: () -> Unit) {
                             2 -> ConnScreen(openApp = { detailUid = it })
                             3 -> ScanScreen(openApp = { detailUid = it }, openXray = { xrayId = it })
                             4 -> InsightsScreen(openApp = { detailUid = it })
-                            else -> SettingsScreen()
+                            else -> SettingsScreen(openPowers = { showPowers = true })
                         }
                     }
                 }
             }
             AnimatedVisibility(
-                visible = detailUid < 0 && xrayId < 0,
+                visible = detailUid < 0 && xrayId < 0 && !showPowers,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)

@@ -48,11 +48,22 @@ class FirewallVpnService : VpnService() {
     private val pkgRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             Apps.invalidate(c)
+            // حظر التطبيقات الجديدة فوراً لحظة تنصيبها (إذا مفعّل)
+            val pkg = i.data?.schemeSpecificPart
+            if (i.action == Intent.ACTION_PACKAGE_ADDED && !i.getBooleanExtra(Intent.EXTRA_REPLACING, false) &&
+                pkg != null && Prefs.pflag("block_new_apps")) {
+                Prefs.blockApp(listOf(pkg), true)
+                runCatching {
+                    val uid = c.packageManager.getApplicationInfo(pkg, 0).uid
+                    Alerts.newAppBlocked(c, pkg, uid)
+                }
+            }
             onRulesChanged()
         }
     }
 
     private var lastScheduled: Set<String> = emptySet()
+    private var lastSsid = ""
 
     private val tick = object : Runnable {
         override fun run() {
@@ -60,6 +71,9 @@ class FirewallVpnService : VpnService() {
             // الجداول الزمنية: نفحص كل 5 ثواني إذا تغيرت الفترات الفعالة
             val now = runCatching { Policy.scheduledNow() }.getOrDefault(emptySet())
             if (now != lastScheduled) { lastScheduled = now; onRulesChanged() }
+            val ss = Prefs.pstr("cur_ssid")
+            if (ss != lastSsid) { lastSsid = ss; onRulesChanged() }
+            com.dedgurd.app.data.DailyReport.maybeSend(this@FirewallVpnService)
             main.postDelayed(this, 5000)
         }
     }
@@ -69,6 +83,7 @@ class FirewallVpnService : VpnService() {
         net = NetState(this) { main.post { onRulesChanged() } }
         net.start()
         Foreground.start(this)
+        com.dedgurd.app.data.PrivMonitor.start(this)
         registerReceiver(pkgRx, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED); addAction(Intent.ACTION_PACKAGE_REMOVED)
             addAction(Intent.ACTION_PACKAGE_REPLACED); addDataScheme("package")
@@ -131,7 +146,8 @@ class FirewallVpnService : VpnService() {
     }
 
     private fun onRulesChanged() {
-        Rules.rebuild(this, net.onWifi, net.screenOn)
+        Rules.rebuild(this, net.onWifi, net.screenOn, net.roaming)
+        com.dedgurd.app.data.PrivMonitor.requestSync(this)
         engine?.requestReevaluate()
         updateNotification()
     }

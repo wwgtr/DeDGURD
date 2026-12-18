@@ -63,6 +63,8 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

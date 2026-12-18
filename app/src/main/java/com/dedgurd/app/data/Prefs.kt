@@ -41,7 +41,7 @@ object Prefs {
     private const val K_SEEN = "seen_uids"
 
     fun init(ctx: Context) { sp = ctx.getSharedPreferences("dedgurd", Context.MODE_PRIVATE) }
-    private fun bump() { _version.value = _version.value + 1 }
+    fun bump() { _version.value = _version.value + 1 }
 
     fun set(key: String): Set<String> = sp.getStringSet(key, emptySet())!!.toSet()
     fun has(key: String, v: String) = v in set(key)
@@ -93,6 +93,22 @@ object Prefs {
     var detectLeaks: Boolean get() = b("detect_leaks", true); set(v) = put("detect_leaks", v)
     var mitmEnabled: Boolean get() = b("mitm", false); set(v) = put("mitm", v)
     var fenceDays: Int get() = i("fence_days", 3); set(v) = putI("fence_days", v)
+    var rootGranted: Boolean get() = b("root_granted", false); set(v) = put("root_granted", v)
+    /** إعدادات الصلاحيات المتقدمة (مفتاح -> قيمة) */
+    fun pflag(k: String, def: Boolean = false) = b("p_$k", def)
+    fun setPflag(k: String, v: Boolean) = put("p_$k", v)
+    fun pstr(k: String, def: String = "") = sp.getString("p_$k", def) ?: def
+    fun setPstr(k: String, v: String) { sp.edit().putString("p_$k", v).apply(); bump() }
+    const val K_SYS_FW = "sys_fw_apps"        // جدار النظام (شيزوكو)
+    const val K_BG_DATA = "bg_data_restrict"   // منع بيانات الخلفية
+    const val K_BG_RUN = "bg_run_block"        // منع العمل بالخلفية
+    const val K_SUSPENDED = "suspended_apps"
+    const val K_ROAM = "block_roaming"
+    const val K_TETHER = "block_tether"
+    const val K_SSID = "block_ssid"            // "pkg|ssid"
+    const val K_SPEED = "speed_limit"          // "pkg|kbps"
+    const val K_TOR_ROUTE = "tor_route"
+    const val K_SYS_UIDS = "block_sys_uids"    // uid أرقام لعمليات النظام
     var lastAutoUpdate: Long
         get() = sp.getLong("last_auto_update", 0L)
         set(v) { sp.edit().putLong("last_auto_update", v).apply() }

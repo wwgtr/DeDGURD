@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(openPowers: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val version by Prefs.version.collectAsState()
@@ -77,6 +77,18 @@ fun SettingsScreen() {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
             Text("الإعدادات", color = TextHi, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 14.dp))
+        }
+        item {
+            val pmode by com.dedgurd.app.data.Priv.mode.collectAsState()
+            SectionTitle("الصلاحيات المتقدمة")
+            Panel(Modifier.fillMaxWidth()) {
+                SettingRow(Icons.Rounded.AdminPanelSettings, if (pmode == com.dedgurd.app.data.Priv.Mode.NONE) TextLo else Danger,
+                    "شيزوكو / روت", when (pmode) {
+                        com.dedgurd.app.data.Priv.Mode.ROOT -> "روت مفعّل: جدار نواة، شهادة نظام، كشف أعمق"
+                        com.dedgurd.app.data.Priv.Mode.SHIZUKU -> "شيزوكو مفعّل: جدار نظام وتحكم أوسع"
+                        else -> "فعّلها حتى تفتح جدار النظام والكشف الأعمق"
+                    }, onClick = openPowers) { Icon(Icons.Rounded.ChevronLeft, null, tint = TextLo) }
+            }
         }
         item {
             SectionTitle("القفل")

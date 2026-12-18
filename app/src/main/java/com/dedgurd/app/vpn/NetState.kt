@@ -13,6 +13,7 @@ import android.os.PowerManager
 class NetState(private val ctx: Context, private val onChange: () -> Unit) {
     @Volatile var onWifi = false; private set
     @Volatile var screenOn = true; private set
+    @Volatile var roaming = false; private set
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
 
     private val cb = object : ConnectivityManager.NetworkCallback() {
@@ -57,6 +58,7 @@ class NetState(private val ctx: Context, private val onChange: () -> Unit) {
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
         val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        if (wifi != onWifi) { onWifi = wifi; onChange() }
+        val roam = !wifi && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+        if (wifi != onWifi || roam != roaming) { onWifi = wifi; roaming = roam; onChange() }
     }
 }

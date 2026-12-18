@@ -192,6 +192,7 @@ fun AppDetail(uid: Int, openXray: (Long) -> Unit = {}, onBack: () -> Unit) {
                                 }
                             }
                         }
+                        PrivAppPanel(uid, pkgs)
                         SectionTitle("ميزانية البيانات والجدول")
                         Panel(Modifier.fillMaxWidth()) {
                             if (bv < 0) Unit

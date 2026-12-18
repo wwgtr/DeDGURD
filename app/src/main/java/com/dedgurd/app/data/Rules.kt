@@ -63,7 +63,7 @@ object Rules {
         "2620:fe::fe", "2620:fe::9"
     )
 
-    fun rebuild(ctx: Context, onWifi: Boolean, screenOn: Boolean) {
+    fun rebuild(ctx: Context, onWifi: Boolean, screenOn: Boolean, roaming: Boolean = false) {
         val pm = ctx.packageManager
         fun uidOf(p: String) = runCatching { pm.getApplicationInfo(p, 0).uid }.getOrNull()
         val net = if (onWifi) Prefs.set(Prefs.K_WIFI) else Prefs.set(Prefs.K_DATA)
@@ -71,6 +71,11 @@ object Rules {
         for (p in net) uidOf(p)?.let { blocked[it] = if (onWifi) "محظور على الواي فاي" else "محظور على البيانات" }
         if (!screenOn) for (p in Prefs.set(Prefs.K_SCREEN)) uidOf(p)?.let { blocked.putIfAbsent(it, "محظور عند قفل الشاشة") }
         for (p in Policy.scheduledNow()) uidOf(p)?.let { blocked.putIfAbsent(it, "محظور حسب الجدول الزمني") }
+        if (roaming) for (p in Prefs.set(Prefs.K_ROAM)) uidOf(p)?.let { blocked.putIfAbsent(it, "محظور بالتجوال") }
+        val ssid = Prefs.pstr("cur_ssid")
+        if (onWifi && ssid.isNotEmpty()) for (e in Prefs.set(Prefs.K_SSID)) {
+            val p = e.split('|', limit = 2); if (p.size == 2 && p[1] == ssid) uidOf(p[0])?.let { blocked.putIfAbsent(it, "محظور على شبكة $ssid") }
+        }
         val budgets = HashMap<Int, LongArray>()
         for (b in Policy.budgets().values) uidOf(b.pkg)?.let { budgets[it] = longArrayOf(b.limitBytes(false), b.limitBytes(true)) }
         snap = Snap(
