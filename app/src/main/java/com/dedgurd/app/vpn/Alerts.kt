@@ -40,9 +40,21 @@ object Alerts {
         }
     }
 
-    private fun show(ctx: Context, c: Conn, title: String, newApp: Boolean) {
+    /** تطبيق رفع كمية كبيرة وهو بالخلفية أو والشاشة مقفولة. */
+    fun upload(ctx: Context, c: Conn, bytes: Long) {
+        val mb = "%.1f".format(bytes / 1048576.0)
+        show(ctx, c, "رفع مشبوه: $mb ميگا بالخلفية", newApp = false, idOffset = 20000)
+    }
+
+    /** تطبيق اتصل بدولة ما اتصل بيها قبل. */
+    fun newCountry(ctx: Context, c: Conn) {
+        val name = com.dedgurd.app.data.Geo.countryName(c.cc ?: "--")
+        show(ctx, c, "${c.app} اتصل بدولة جديدة: $name", newApp = false, idOffset = 40000)
+    }
+
+    private fun show(ctx: Context, c: Conn, title: String, newApp: Boolean, idOffset: Int = 1000) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        val id = 1000 + c.uid
+        val id = idOffset + c.uid % 20000
         fun action(a: String, req: Int) = PendingIntent.getBroadcast(
             ctx, id * 4 + req,
             Intent(ctx, ActionReceiver::class.java).setAction(a).putExtra("uid", c.uid).putExtra("nid", id),
@@ -53,13 +65,15 @@ object Alerts {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val target = (c.domain ?: c.ip) + ":" + c.port
+        val owner = listOfNotNull(c.company ?: c.org, c.cc?.let { com.dedgurd.app.data.Geo.countryName(it) }).joinToString(" • ")
         val text = "${c.app}  ←  $target" + if (c.blocked) "  (محظور)" else ""
         val b = Notification.Builder(ctx, DeDApp.CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(
-                "${c.app}\n$target\n${c.proto}" + (c.foreground?.let { "\nبالواجهة وقتها: $it" } ?: "")))
+                "${c.app}\n$target\n${c.proto}" + (if (owner.isNotEmpty()) "\n$owner" else "") +
+                    (c.foreground?.let { "\nبالواجهة وقتها: $it" } ?: "")))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setGroup("dedgurd_alerts")

@@ -58,6 +58,15 @@ object Prefs {
     var notifyNew: Boolean get() = b("notify_new", true); set(v) = put("notify_new", v)
     var notifyHidden: Boolean get() = b("notify_hidden", false); set(v) = put("notify_hidden", v)
 
+    var pcap: Boolean get() = b("pcap", false); set(v) = put("pcap", v)
+    var alertUpload: Boolean get() = b("alert_upload", true); set(v) = put("alert_upload", v)
+    var alertCountry: Boolean get() = b("alert_country", true); set(v) = put("alert_country", v)
+
+    private fun i(k: String, def: Int) = sp.getInt(k, def)
+    private fun putI(k: String, v: Int) { sp.edit().putInt(k, v).apply(); bump() }
+    var uploadMb: Int get() = i("upload_mb", 5); set(v) = putI("upload_mb", v)
+    var historyDays: Int get() = i("history_days", 30); set(v) = putI("history_days", v)
+
     var upstreamDns: String
         get() = sp.getString("upstream", "1.1.1.1, 1.0.0.1")!!
         set(v) { sp.edit().putString("upstream", v.trim()).apply(); bump() }

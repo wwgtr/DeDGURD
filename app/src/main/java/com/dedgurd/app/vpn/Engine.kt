@@ -9,6 +9,8 @@ import com.dedgurd.app.data.Apps
 import com.dedgurd.app.data.Conn
 import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.Foreground
+import com.dedgurd.app.data.Geo
+import com.dedgurd.app.data.History
 import com.dedgurd.app.data.Prefs
 import com.dedgurd.app.data.Rules
 import java.io.FileInputStream
@@ -45,6 +47,11 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     private val readBuf: ByteBuffer = ByteBuffer.allocate(65536)
     private var upstreams: List<InetAddress> = parseUpstreams()
     private var readerT: Thread? = null
+    private val pcap: Pcap? = if (Prefs.pcap) runCatching { Pcap(svc) }.getOrNull() else null
+    /** دول سبق واتصل بيها كل تطبيق. */
+    private var known: HashMap<Int, HashSet<String>>? = null
+    /** رفع بالخلفية لكل تطبيق: (بداية النافذة، البايتات). */
+    private val bgUp = HashMap<Int, LongArray>()
     private var loopT: Thread? = null
 
     /** IP -> آخر نطاق رجع هذا العنوان بـ DNS. */
@@ -53,6 +60,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     }
 
     fun start() {
+        Thread({ known = runCatching { History.knownCountries() }.getOrDefault(HashMap()) }, "dedgurd-known").apply { isDaemon = true; start() }
         readerT = Thread({ readLoop() }, "dedgurd-rx").apply { isDaemon = true; start() }
         loopT = Thread({ eventLoop() }, "dedgurd-ev").apply { isDaemon = true; start() }
     }
@@ -87,6 +95,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     private fun eventLoop() {
         var lastTimer = 0L
         var lastPublish = 0L
+        var lastSpeed = 0L
         while (running) {
             try { selector.select(250) } catch (e: Exception) { }
             woken.set(false)
@@ -112,16 +121,19 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             val t = now()
             if (t - lastTimer >= 250) { lastTimer = t; try { timers(t) } catch (e: Exception) { Log.w(TAG, "timer", e) } }
             if (t - lastPublish >= 700) { lastPublish = t; ConnLog.publish() }
+            if (t - lastSpeed >= 1000) { lastSpeed = t; ConnLog.speedTick() }
         }
         // تنظيف
         tcp.values.toList().forEach { it.abort() }
         udp.values.toList().forEach { it.close() }
         dns.toList().forEach { it.close() }
         runCatching { selector.close() }
+        pcap?.close()
         ConnLog.publish(true)
     }
 
     private fun write(p: ByteArray) {
+        pcap?.write(p)
         try { output.write(p) } catch (e: Exception) { Log.w(TAG, "tun write: ${e.message}") }
     }
 
@@ -129,7 +141,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         cm.getConnectionOwnerUid(proto, InetSocketAddress(src, sp), InetSocketAddress(dst, dp))
     } catch (e: Exception) { -1 }
 
-    private fun newConn(uid: Int, proto: String, ip: String, port: Int, domain: String?): Conn {
+    private fun newConn(uid: Int, proto: String, ip: String, port: Int, domain: String?, addr: InetAddress? = null): Conn {
         val s = Rules.snap
         val screenOff = !s.screenOn
         val fgUid = Foreground.uid
@@ -137,8 +149,33 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val fgName = Foreground.pkg?.let { p ->
             if (fgUid >= 0) Apps.labelForUid(svc, fgUid) else p
         }
-        return Conn(ConnLog.newId(), uid, Apps.labelForUid(svc, uid), proto, ip, port, domain,
-            System.currentTimeMillis(), screenOff || bg, screenOff, fgName)
+        val c = Conn(ConnLog.newId(), uid, Apps.labelForUid(svc, uid), proto, ip, port, domain,
+            System.currentTimeMillis(), screenOff || bg, screenOff, fgName, if (s.onWifi) "واي فاي" else "بيانات")
+        c.setDomain(domain)
+        if (addr != null) Geo.lookup(addr)?.let { g -> c.cc = g.cc; c.org = g.org; c.asn = g.asn }
+        return c
+    }
+
+    /** تنبيه دولة جديدة: التطبيق اتصل بدولة ما اتصل بيها قبل. */
+    private fun checkCountry(c: Conn) {
+        val cc = c.cc ?: return
+        if (cc == "--" || c.uid < Process.FIRST_APPLICATION_UID || c.blocked) return
+        val k = known ?: return
+        val set = k.getOrPut(c.uid) { HashSet() }
+        if (set.add(cc) && set.size > 1 && Prefs.alertCountry) Alerts.newCountry(svc, c)
+    }
+
+    /** رفع البيانات + كشف رفع مشبوه بالخلفية. */
+    private fun up(c: Conn, n: Int) {
+        ConnLog.bytes(c, n, 0)
+        if (!c.hidden || c.uid < Process.FIRST_APPLICATION_UID) return
+        val t = now()
+        val w = bgUp.getOrPut(c.uid) { longArrayOf(t, 0L) }
+        if (t - w[0] > 10 * 60_000L) { w[0] = t; w[1] = 0 }
+        val before = w[1]
+        w[1] += n
+        val limit = Prefs.uploadMb * 1048576L
+        if (Prefs.alertUpload && before < limit && w[1] >= limit) Alerts.upload(svc, c, w[1])
     }
 
     private fun parseUpstreams(): List<InetAddress> {
@@ -153,6 +190,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     // ------------------------------------------------------------------ dispatch
 
     private fun onPacket(b: ByteArray) {
+        pcap?.write(b)
         val ip = Packets.parseIp(b, b.size) ?: return
         when (ip.proto) {
             Packets.TCP -> onTcp(b, ip)
@@ -185,7 +223,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             return
         }
         val uid = owner(Packets.TCP, ip.src, t.srcPort, ip.dst, t.dstPort)
-        val c = newConn(uid, "TCP", dstIp, t.dstPort, ipDomain[dstIp])
+        val c = newConn(uid, "TCP", dstIp, t.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6)
         if (reason != null) {
@@ -197,7 +235,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         }
         val s = TcpSession(k, ip.src, t.srcPort, ip.dst, t.dstPort, t.seq, t.mss, t.window, c)
         tcp[k] = s
-        ConnLog.add(c); Alerts.onConn(svc, c)
+        ConnLog.add(c); Alerts.onConn(svc, c); checkCountry(c)
         try { s.open() } catch (e: Exception) { s.fail("تعذر فتح الاتصال: ${e.message}") }
     }
 
@@ -249,6 +287,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         }
 
         private fun onConnected() {
+            conn.connectMs = now() - created
             state = SYNACK
             sndNxt = isn + 1
             write(pkt(isn, Packets.SYN or Packets.ACK, mss = 1380))
@@ -291,7 +330,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
                     }
                     toServer.append(b, t.dataOff, t.dataLen)
                     rcvNxt += t.dataLen
-                    ConnLog.bytes(conn, t.dataLen, 0)
+                    up(conn, t.dataLen)
                     flush()
                     if (closed) return
                     sendAck()
@@ -307,11 +346,26 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             checkDone()
         }
 
-        /** يقرأ اسم الموقع من أول بيانات (TLS SNI / HTTP Host) ويحظر إذا لازم. */
+        /** يحلل أول بيانات: TLS (SNI، النسخة، ALPN، بصمة JA3) أو HTTP غير مشفر، ويحظر إذا لازم. */
         private fun sniff(b: ByteArray, off: Int, len: Int): Boolean {
-            val host = Sniff.host(b, off, len) ?: return true
-            conn.domain = host
-            conn.domainSource = if (b[off].toInt() == 0x16) "SNI" else "HTTP"
+            var host: String? = null
+            val ch = Inspect.clientHello(b, off, len)
+            if (ch != null) {
+                host = ch.sni
+                conn.domainSource = "SNI"
+                conn.ja3 = ch.ja3
+                if (ch.alpn.isNotEmpty()) conn.alpn = ch.alpn.joinToString(" ، ")
+            } else {
+                val h = Inspect.http(b, off, len)
+                if (h != null) {
+                    host = h.host
+                    conn.domainSource = "HTTP"
+                    conn.http = h.request
+                    conn.ua = h.ua
+                    ConnLog.plain(conn)
+                }
+            }
+            if (host == null) return true
             ConnLog.domainFound(conn, host)
             val r = Rules.domainReason(host) ?: return true
             conn.reason = r
@@ -319,6 +373,8 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             abort()
             return false
         }
+
+        private var serverSeen = false
 
         private fun onAck(ack: Int, w: Int) {
             val acked = ack - sndUna
@@ -352,6 +408,14 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             }
             if (n == 0) return
             val arr = readBuf.array()
+            if (!serverSeen) {
+                serverSeen = true
+                Inspect.serverHello(arr, 0, n)?.let { sh ->
+                    conn.tls = Inspect.versionName(sh.version) + "  •  " + Inspect.cipherName(sh.cipher) +
+                        if (Inspect.weak(sh.version, sh.cipher)) "  (تشفير ضعيف)" else ""
+                    sh.alpn?.let { conn.alpn = it }
+                }
+            }
             unacked.append(arr, 0, n)
             var off = 0
             while (off < n) {
@@ -454,7 +518,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             runCatching { ch.close() }
             tcp.remove(key)
             conn.end = System.currentTimeMillis()
-            ConnLog.touch()
+            ConnLog.finished(conn)
         }
 
         fun remIp() = rem.hostAddress ?: ""
@@ -473,7 +537,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         udpBlocked[k]?.let { if (t - it < 15_000) return }
         val uid = owner(Packets.UDP, ip.src, u.srcPort, ip.dst, u.dstPort)
         val dstIp = ip.dst.hostAddress ?: "?"
-        val c = newConn(uid, if (u.dstPort == 443) "QUIC" else "UDP", dstIp, u.dstPort, ipDomain[dstIp])
+        val c = newConn(uid, if (u.dstPort == 443) "QUIC" else "UDP", dstIp, u.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6)
         if (r != null) {
@@ -484,10 +548,10 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         }
         val s = UdpSession(k, ip.src, u.srcPort, ip.dst, u.dstPort, c)
         try { s.open() } catch (e: Exception) {
-            c.note = "تعذر فتح الاتصال"; c.end = System.currentTimeMillis(); ConnLog.add(c); return
+            c.note = "تعذر فتح الاتصال"; c.end = System.currentTimeMillis(); ConnLog.add(c); ConnLog.finished(c); return
         }
         udp[k] = s
-        ConnLog.add(c); Alerts.onConn(svc, c)
+        ConnLog.add(c); Alerts.onConn(svc, c); checkCountry(c)
         s.send(b, u.dataOff, u.dataLen)
     }
 
@@ -511,7 +575,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
 
         fun send(b: ByteArray, off: Int, len: Int) {
             lastAct = now()
-            try { ch.write(ByteBuffer.wrap(b, off, len)); ConnLog.bytes(conn, len, 0) } catch (e: Exception) { close() }
+            try { ch.write(ByteBuffer.wrap(b, off, len)); up(conn, len) } catch (e: Exception) { close() }
         }
 
         fun onKey() {
@@ -534,7 +598,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             runCatching { ch.close() }
             udp.remove(key)
             conn.end = System.currentTimeMillis()
-            ConnLog.touch()
+            ConnLog.finished(conn)
         }
 
         fun remIp() = rem.hostAddress ?: ""
@@ -562,6 +626,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         if (reply != null) {
             c.end = System.currentTimeMillis()
             ConnLog.add(c)
+            ConnLog.finished(c)
             if (c.blocked) Alerts.onConn(svc, c)
             write(Packets.udp(ip.dst, 53, ip.src, u.srcPort, reply, 0, reply.size))
             return
@@ -632,7 +697,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             runCatching { ch.close() }
             dns.remove(this)
             conn.end = System.currentTimeMillis()
-            ConnLog.touch()
+            ConnLog.finished(conn)
         }
     }
 

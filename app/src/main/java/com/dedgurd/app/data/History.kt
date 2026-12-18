@@ -1,0 +1,175 @@
+package com.dedgurd.app.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.io.File
+import java.util.Calendar
+import java.util.concurrent.LinkedBlockingQueue
+
+/** السجل الدائم: كل اتصال ينحفظ بقاعدة بيانات على الجهاز ويبقى بعد إعادة التشغيل. */
+object History {
+    private lateinit var db: SQLiteDatabase
+    private val queue = LinkedBlockingQueue<ContentValues>()
+    @Volatile private var started = false
+
+    private class Helper(ctx: Context) : SQLiteOpenHelper(ctx, "history.db", null, 1) {
+        override fun onCreate(d: SQLiteDatabase) {
+            d.execSQL("""CREATE TABLE conn(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, dur INTEGER, uid INTEGER, app TEXT,
+                proto TEXT, domain TEXT, ip TEXT, port INTEGER, cc TEXT, org TEXT, company TEXT,
+                category TEXT, tracker INTEGER, up INTEGER, down INTEGER, reason TEXT, hidden INTEGER,
+                screen_off INTEGER, fg TEXT, net TEXT, tls TEXT, plain INTEGER, http TEXT)""")
+            d.execSQL("CREATE INDEX i_ts ON conn(ts)")
+            d.execSQL("CREATE INDEX i_uid ON conn(uid, ts)")
+        }
+        override fun onUpgrade(d: SQLiteDatabase, o: Int, n: Int) {}
+    }
+
+    fun init(ctx: Context) {
+        if (started) return
+        started = true
+        db = Helper(ctx.applicationContext).writableDatabase
+        db.enableWriteAheadLogging()
+        ConnLog.onFinished = { c -> record(c) }
+        Thread({ writer() }, "dedgurd-db").apply { isDaemon = true; start() }
+        Thread({ runCatching { prune(Prefs.historyDays) } }, "dedgurd-prune").apply { isDaemon = true; start() }
+    }
+
+    private fun record(c: Conn) {
+        queue.offer(ContentValues().apply {
+            put("ts", c.start); put("dur", if (c.end > 0) c.end - c.start else 0)
+            put("uid", c.uid); put("app", c.app); put("proto", c.proto); put("domain", c.domain)
+            put("ip", c.ip); put("port", c.port); put("cc", c.cc); put("org", c.org)
+            put("company", c.company); put("category", c.category); put("tracker", if (c.tracker) 1 else 0)
+            put("up", c.up); put("down", c.down); put("reason", c.reason)
+            put("hidden", if (c.hidden) 1 else 0); put("screen_off", if (c.screenOff) 1 else 0)
+            put("fg", c.foreground); put("net", c.net); put("tls", c.tls)
+            put("plain", if (c.plain) 1 else 0); put("http", c.http)
+        })
+    }
+
+    private fun writer() {
+        val batch = ArrayList<ContentValues>()
+        while (true) {
+            try {
+                batch.add(queue.take())
+                queue.drainTo(batch, 500)
+                db.beginTransaction()
+                try {
+                    for (v in batch) db.insert("conn", null, v)
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+                batch.clear()
+                Thread.sleep(400)
+            } catch (_: InterruptedException) { return } catch (_: Exception) { batch.clear() }
+        }
+    }
+
+    fun prune(days: Int) {
+        if (!started) return
+        db.delete("conn", "ts < ?", arrayOf((System.currentTimeMillis() - days * 86400_000L).toString()))
+    }
+
+    fun clear() { if (started) db.delete("conn", null, null) }
+
+    fun count(): Long = if (!started) 0 else
+        db.rawQuery("SELECT COUNT(*) FROM conn", null).use { if (it.moveToFirst()) it.getLong(0) else 0 }
+
+    fun sizeBytes(ctx: Context): Long = File(ctx.getDatabasePath("history.db").path).length()
+
+    // ------------------------------------------------------------------ تحليلات
+
+    /** نشاط تطبيق حسب ساعات اليوم (آخر N يوم): عدد الاتصالات لكل ساعة + كم منها خفي. */
+    fun hourly(uid: Int?, days: Int = 7): Array<IntArray> {
+        val out = Array(24) { IntArray(2) }
+        if (!started) return out
+        val since = System.currentTimeMillis() - days * 86400_000L
+        val sql = "SELECT ts, hidden FROM conn WHERE ts > ?" + if (uid != null) " AND uid = ?" else ""
+        val args = if (uid != null) arrayOf(since.toString(), uid.toString()) else arrayOf(since.toString())
+        val cal = Calendar.getInstance()
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                cal.timeInMillis = c.getLong(0)
+                val h = cal.get(Calendar.HOUR_OF_DAY)
+                out[h][0]++
+                if (c.getInt(1) == 1) out[h][1]++
+            }
+        }
+        return out
+    }
+
+    /** اتصالات لكل يوم (آخر N يوم): [مسموح، محظور]. */
+    fun daily(uid: Int?, days: Int = 14): List<Triple<Long, Int, Int>> {
+        if (!started) return emptyList()
+        val cal = Calendar.getInstance()
+        cal.set(Calendar.HOUR_OF_DAY, 0); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
+        cal.add(Calendar.DAY_OF_YEAR, -(days - 1))
+        val start = cal.timeInMillis
+        val allowed = IntArray(days); val blocked = IntArray(days)
+        val sql = "SELECT ts, reason IS NOT NULL FROM conn WHERE ts >= ?" + if (uid != null) " AND uid = ?" else ""
+        val args = if (uid != null) arrayOf(start.toString(), uid.toString()) else arrayOf(start.toString())
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                val d = ((c.getLong(0) - start) / 86400_000L).toInt()
+                if (d in 0 until days) { if (c.getInt(1) == 1) blocked[d]++ else allowed[d]++ }
+            }
+        }
+        return (0 until days).map { Triple(start + it * 86400_000L, allowed[it], blocked[it]) }
+    }
+
+    data class Group(val key: String, val label: String, val conns: Int, val blocked: Int, val bytes: Long, val apps: Int)
+
+    private fun group(col: String, extraWhere: String, days: Int, uid: Int?): List<Group> {
+        if (!started) return emptyList()
+        val since = System.currentTimeMillis() - days * 86400_000L
+        val w = "ts > ? AND $col IS NOT NULL AND $col != ''" + extraWhere + if (uid != null) " AND uid = ?" else ""
+        val args = if (uid != null) arrayOf(since.toString(), uid.toString()) else arrayOf(since.toString())
+        val sql = "SELECT $col, COUNT(*), SUM(reason IS NOT NULL), SUM(up + down), COUNT(DISTINCT uid) FROM conn WHERE $w GROUP BY $col ORDER BY COUNT(*) DESC LIMIT 200"
+        val out = ArrayList<Group>()
+        db.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out += Group(c.getString(0), c.getString(0), c.getInt(1), c.getInt(2), c.getLong(3), c.getInt(4))
+        }
+        return out
+    }
+
+    fun countries(days: Int, uid: Int? = null) = group("cc", " AND proto != 'DNS'", days, uid)
+        .map { it.copy(label = Geo.countryName(it.key)) }
+    fun companies(days: Int, uid: Int? = null) = group("company", "", days, uid)
+    fun trackers(days: Int, uid: Int? = null) = group("company", " AND tracker = 1", days, uid)
+    fun orgs(days: Int, uid: Int? = null) = group("org", " AND proto != 'DNS'", days, uid)
+    fun domains(days: Int, uid: Int? = null) = group("domain", "", days, uid)
+
+    /** الدول اللي سبق واتصل بيها كل تطبيق (حتى ننبه على دولة جديدة). */
+    fun knownCountries(): HashMap<Int, HashSet<String>> {
+        val m = HashMap<Int, HashSet<String>>()
+        if (!started) return m
+        db.rawQuery("SELECT DISTINCT uid, cc FROM conn WHERE cc IS NOT NULL AND cc != '--'", null).use { c ->
+            while (c.moveToNext()) m.getOrPut(c.getInt(0)) { HashSet() }.add(c.getString(1))
+        }
+        return m
+    }
+
+    /** يصدّر السجل كملف CSV. */
+    fun exportCsv(ctx: Context, days: Int): File {
+        val f = File(ctx.cacheDir, "exports").apply { mkdirs() }.let { File(it, "DeDGURD-history.csv") }
+        val since = System.currentTimeMillis() - days * 86400_000L
+        f.bufferedWriter().use { w ->
+            w.write("\uFEFF")
+            w.write("time,app,uid,protocol,domain,ip,port,country,network_owner,company,category,tracker,upload,download,duration_ms,blocked_reason,hidden,screen_off,foreground,net,tls,plain_http,http\n")
+            val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+            db.rawQuery("SELECT ts,app,uid,proto,domain,ip,port,cc,org,company,category,tracker,up,down,dur,reason,hidden,screen_off,fg,net,tls,plain,http FROM conn WHERE ts > ? ORDER BY ts",
+                arrayOf(since.toString())).use { c ->
+                while (c.moveToNext()) {
+                    val cols = ArrayList<String>()
+                    cols += fmt.format(java.util.Date(c.getLong(0)))
+                    for (i in 1 until c.columnCount) cols += c.getString(i) ?: ""
+                    w.write(cols.joinToString(",") { v -> if (v.any { it == ',' || it == '"' || it == '\n' }) "\"" + v.replace("\"", "\"\"") + "\"" else v })
+                    w.write("\n")
+                }
+            }
+        }
+        return f
+    }
+}

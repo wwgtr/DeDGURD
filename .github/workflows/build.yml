@@ -43,6 +43,16 @@ jobs:
             done
           fi
 
+      - name: Build IP owner database
+        run: |
+          mkdir -p app/src/main/assets
+          if curl -fsSL --retry 3 --max-time 120 https://iptoasn.com/data/ip2asn-combined.tsv.gz -o /tmp/ip2asn.tsv.gz; then
+            python3 scripts/build_ipdb.py /tmp/ip2asn.tsv.gz app/src/main/assets/ipdb.bin || echo "ipdb build failed"
+          else
+            echo "ipdb download failed, building without it"
+          fi
+          ls -la app/src/main/assets || true
+
       - name: Build release APK
         run: |
           chmod +x gradlew
