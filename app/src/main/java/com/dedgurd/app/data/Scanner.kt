@@ -188,7 +188,7 @@ object Scanner {
         val trackers = sdks.count { it.tracker }
         if (trackers > 0) f += Finding("$trackers مكتبة تتبع/إعلانات مدمجة", if (trackers >= 6) 2 else 1, sdks.filter { it.tracker }.joinToString("، ") { it.name })
 
-        val risk = f.sumOf { when (it.level) { 4 -> 40; 3 -> 18; 2 -> 7; 1 -> 2; else -> 0 } }
+        val risk: Int = f.sumOf { fi -> val w: Int = when (fi.level) { 4 -> 40; 3 -> 18; 2 -> 7; 1 -> 2; else -> 0 }; w }
         return AppScan(pkg, ai.uid, ai.loadLabel(pm).toString(), system, risk, f.sortedByDescending { it.level }, sdks)
     }
 
