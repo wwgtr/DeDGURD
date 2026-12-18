@@ -47,7 +47,7 @@ class Conn(
     val blocked get() = reason != null
     val active get() = end == 0L && reason == null
 
-    fun setDomain(d: String?) {
+    fun assignDomain(d: String?) {
         domain = d
         val c = Trackers.lookup(d)
         company = c?.name; category = c?.category; tracker = c?.tracker == true
@@ -148,7 +148,7 @@ object ConnLog {
 
     @Synchronized
     fun domainFound(c: Conn, d: String) {
-        c.setDomain(d)
+        c.assignDomain(d)
         agg[c.uid]?.let {
             it.domains[d] = (it.domains[d] ?: 0) + 1
             if (c.tracker) c.company?.let { n -> it.trackers.add(n) }

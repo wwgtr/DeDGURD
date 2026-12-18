@@ -3,27 +3,38 @@ package com.dedgurd.app.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.dedgurd.app.data.AppInfo
+import com.dedgurd.app.data.AppReport
 import com.dedgurd.app.data.Apps
 import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.ConnView
+import com.dedgurd.app.data.History
 import com.dedgurd.app.data.Prefs
+import com.dedgurd.app.data.Trackers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppDetail(uid: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -31,96 +42,215 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
     val entries by ConnLog.entries.collectAsState()
     val stats by ConnLog.apps.collectAsState()
     val pkgs = remember(uid) { Apps.packagesForUid(ctx, uid).toList() }
+    val pkg = pkgs.firstOrNull()
     val name = remember(uid) { Apps.labelForUid(ctx, uid) }
     val st = stats.firstOrNull { it.uid == uid }
     val mine = remember(entries, uid) { entries.filter { it.uid == uid }.take(300) }
     var selected by remember { mutableStateOf<ConnView?>(null) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+
+    val report by produceState<AppReport?>(pkg?.let { Reports.cached(it) }, pkg) { if (pkg != null) value = Reports.get(ctx, pkg) }
+    val score = remember(report, st) { AppInfo.score(report, st) }
+    val hourly by produceState(Array(24) { IntArray(2) }, uid) { value = withContext(Dispatchers.IO) { History.hourly(uid, 7) } }
+    val daily by produceState(emptyList<Triple<Long, Int, Int>>(), uid) { value = withContext(Dispatchers.IO) { History.daily(uid, 14) } }
+    val countries by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.countries(30, uid) } }
+    val hTrackers by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.trackers(30, uid) } }
+    val hDomains by produceState(emptyList<History.Group>(), uid) { value = withContext(Dispatchers.IO) { History.domains(30, uid) } }
 
     val w = remember(version) { pkgs.any { Prefs.has(Prefs.K_WIFI, it) } }
     val d = remember(version) { pkgs.any { Prefs.has(Prefs.K_DATA, it) } }
     val s = remember(version) { pkgs.any { Prefs.has(Prefs.K_SCREEN, it) } }
     val allowed = remember(version) { pkgs.any { Prefs.has(Prefs.K_LOCK_ALLOW, it) } }
     val lock = remember(version) { Prefs.lockdown }
+    val fullyBlocked = if (lock) !allowed else (w && d)
 
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        // ---------------- الرأس
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowForward, null, tint = TextHi) }
-                Text("تفاصيل التطبيق", color = TextHi, style = MaterialTheme.typography.titleMedium)
-            }
-            Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppIcon(pkgs.firstOrNull(), 58.dp)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(name, color = TextHi, style = MaterialTheme.typography.titleLarge, maxLines = 2)
-                    Text(pkgs.joinToString("\n").ifEmpty { "UID $uid" }, color = TextLo, style = MaterialTheme.typography.labelSmall)
-                    Text("UID $uid", color = TextLo, style = MaterialTheme.typography.labelSmall)
+            val gc = gradeColor(score.grade)
+            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(gc.copy(alpha = 0.12f), Bg))).padding(horizontal = 16.dp)) {
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowForward, null, tint = TextHi) }
+                    Text("تفاصيل التطبيق", color = TextLo, style = MaterialTheme.typography.labelLarge)
                 }
-            }
-        }
-        if (pkgs.isNotEmpty()) item {
-            Panel(Modifier.fillMaxWidth()) {
-                if (lock) {
-                    SettingSwitch("مسموح بوضع الإغلاق", null, allowed) { on -> Prefs.edit(Prefs.K_LOCK_ALLOW, pkgs, on) }
-                } else {
-                    SettingSwitch("حظر على الواي فاي", null, w, danger = true) { on -> Prefs.edit(Prefs.K_WIFI, pkgs, on) }
-                    HorizontalDivider(color = Line)
-                    SettingSwitch("حظر على البيانات", null, d, danger = true) { on -> Prefs.edit(Prefs.K_DATA, pkgs, on) }
-                    HorizontalDivider(color = Line)
-                    SettingSwitch("حظر عند قفل الشاشة", "يمنع التطبيق يتصل وإنت مو شايفه", s, danger = true) { on -> Prefs.edit(Prefs.K_SCREEN, pkgs, on) }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { Prefs.blockApp(pkgs, true) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
-                        modifier = Modifier.weight(1f)) { Text("فصل كامل") }
-                    OutlinedButton(onClick = { Prefs.blockApp(pkgs, false) }, modifier = Modifier.weight(1f)) { Text("سماح كامل") }
-                }
-                TextButton(onClick = {
-                    runCatching {
-                        ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkgs.first()))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AppIcon(pkg, 64.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name, color = TextHi, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+                        Text(pkg ?: "UID $uid", color = TextLo, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        Spacer(Modifier.height(6.dp))
+                        Tag(if (fullyBlocked) "مفصول عن الإنترنت" else "متصل", if (fullyBlocked) Danger else Mint)
                     }
-                }) { Text("إعدادات التطبيق بالنظام") }
+                    ScoreRing(score.value, score.grade)
+                }
+                if (pkgs.isNotEmpty()) Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { Prefs.blockApp(pkgs, !fullyBlocked) }, shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = if (fullyBlocked) Mint else Danger,
+                            contentColor = if (fullyBlocked) Bg else Color.White), modifier = Modifier.weight(1f)) {
+                        Icon(if (fullyBlocked) Icons.Rounded.Wifi else Icons.Rounded.WifiOff, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (fullyBlocked) "رجّع الاتصال" else "افصل كلياً")
+                    }
+                    OutlinedButton(onClick = {
+                        runCatching { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) { Text("إعدادات النظام") }
+                }
+                Segmented(listOf("نظرة عامة", "النشاط", "الوجهات", "الاتصالات"), tab, Modifier.fillMaxWidth().padding(vertical = 8.dp)) { tab = it }
             }
         }
-        item {
-            SectionTitle("خلال هذه الجلسة")
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("اتصال", (st?.conns ?: 0).toString(), Cyan, Icons.Rounded.SwapVert, Modifier.weight(1f))
-                StatTile("محظور", (st?.blocked ?: 0).toString(), Danger, Icons.Rounded.Block, Modifier.weight(1f))
-                StatTile("خفي", (st?.hidden ?: 0).toString(), Violet, Icons.Rounded.VisibilityOff, Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("رفع", Fmt.bytes(st?.up ?: 0), Warn, Icons.Rounded.ArrowUpward, Modifier.weight(1f))
-                StatTile("تنزيل", Fmt.bytes(st?.down ?: 0), Mint, Icons.Rounded.ArrowDownward, Modifier.weight(1f))
-            }
-        }
-        val doms = st?.domains.orEmpty()
-        if (doms.isNotEmpty()) {
-            item { SectionTitle("النطاقات اللي اتصل بيها (${doms.size})") }
-            items(doms.take(60)) { dm ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Public, null, tint = TextLo, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(dm, color = TextHi, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = {
-                        Prefs.blockDomain(dm); Toast.makeText(ctx, "انحظر $dm", Toast.LENGTH_SHORT).show()
-                    }) { Text("احظر", color = Danger) }
+
+        when (tab) {
+            // ---------------- نظرة عامة
+            0 -> item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    if (pkgs.isNotEmpty()) {
+                        SectionTitle("قواعد الاتصال")
+                        Panel(Modifier.fillMaxWidth()) {
+                            if (lock) SettingRow(Icons.Rounded.LockOpen, Warn, "مسموح بوضع الإغلاق", null) {
+                                Switch(allowed, { on -> Prefs.edit(Prefs.K_LOCK_ALLOW, pkgs, on) })
+                            } else {
+                                SettingRow(Icons.Rounded.Wifi, Cyan, "الواي فاي", if (w) "محظور" else "مسموح") {
+                                    Switch(!w, { on -> Prefs.edit(Prefs.K_WIFI, pkgs, !on) })
+                                }
+                                HorizontalDivider(color = Line)
+                                SettingRow(Icons.Rounded.SignalCellularAlt, Warn, "بيانات الهاتف", if (d) "محظور" else "مسموح") {
+                                    Switch(!d, { on -> Prefs.edit(Prefs.K_DATA, pkgs, !on) })
+                                }
+                                HorizontalDivider(color = Line)
+                                SettingRow(Icons.Rounded.Bedtime, Violet, "لما الشاشة مقفولة", if (s) "محظور" else "مسموح") {
+                                    Switch(!s, { on -> Prefs.edit(Prefs.K_SCREEN, pkgs, !on) })
+                                }
+                            }
+                        }
+                    }
+                    SectionTitle("تقييم الخصوصية")
+                    Panel(Modifier.fillMaxWidth()) {
+                        if (score.reasons.isEmpty()) Text("ما لگينا شي مقلق لحد الآن.", color = Mint)
+                        score.reasons.forEach { r ->
+                            Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Warning, null, tint = gradeColor(score.grade), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(r, color = TextHi, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    val r = report
+                    if (r != null) {
+                        if (r.special.isNotEmpty()) {
+                            SectionTitle("صلاحيات خطيرة جداً")
+                            r.special.forEach { sp ->
+                                val shape = RoundedCornerShape(14.dp)
+                                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(shape).background(Danger.copy(alpha = 0.1f))
+                                    .border(1.dp, Danger.copy(alpha = 0.35f), shape).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Report, null, tint = Danger)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(sp, color = TextHi, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                        SectionTitle("الصلاحيات الحساسة الممنوحة (${r.perms.size} من ${r.totalPerms})")
+                        if (r.perms.isEmpty()) Text("ما عنده صلاحيات حساسة.", color = TextLo, style = MaterialTheme.typography.bodySmall)
+                        else FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            r.perms.forEach { p ->
+                                val c = if (p.weight >= 12) Danger else if (p.weight >= 8) Warn else Cyan
+                                Text(p.label, color = c, style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(c.copy(alpha = 0.12f))
+                                        .border(1.dp, c.copy(alpha = 0.35f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp))
+                            }
+                        }
+                        SectionTitle("معلومات")
+                        Panel(Modifier.fillMaxWidth()) {
+                            KV("النسخة", r.version)
+                            KV("المصدر", r.installer + if (r.sideloaded) "  (خارج المتجر)" else "")
+                            KV("تاريخ التنصيب", Fmt.full(r.installed))
+                            KV("آخر تحديث", Fmt.full(r.updated))
+                            KV("مبني لأندرويد", "API ${r.targetSdk}")
+                            KV("UID", uid.toString() + if (pkgs.size > 1) "  (مشترك مع ${pkgs.size} حزم)" else "")
+                            if (r.signature.isNotEmpty()) KV("بصمة التوقيع", r.signature, mono = true)
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
-        }
-        if (mine.isNotEmpty()) {
-            item { SectionTitle("آخر الاتصالات") }
-            items(mine, key = { it.id }) { c -> ConnRow(c, showApp = false) { selected = c } }
-        } else item {
-            Text("ما سجلنا أي اتصال لهذا التطبيق بهذه الجلسة.", color = TextLo,
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 16.dp))
+            // ---------------- النشاط
+            1 -> item {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    SectionTitle("هذه الجلسة")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatTile("اتصال", (st?.conns ?: 0).toString(), Cyan, Icons.Rounded.SwapVert, Modifier.weight(1f))
+                        StatTile("خفي", (st?.hidden ?: 0).toString(), Violet, Icons.Rounded.VisibilityOff, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatTile("رفع", Fmt.bytes(st?.up ?: 0), Warn, Icons.Rounded.ArrowUpward, Modifier.weight(1f))
+                        StatTile("تنزيل", Fmt.bytes(st?.down ?: 0), Mint, Icons.Rounded.ArrowDownward, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatTile("رفع بالخلفية", Fmt.bytes(st?.hiddenUp ?: 0), Danger, Icons.Rounded.CloudUpload, Modifier.weight(1f))
+                        StatTile("محظور", (st?.blocked ?: 0).toString(), Danger, Icons.Rounded.Block, Modifier.weight(1f))
+                    }
+                    SectionTitle("ساعات النشاط (آخر 7 أيام)")
+                    Panel(Modifier.fillMaxWidth()) {
+                        HourBars(hourly)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { LegendDot(Cyan, "اتصالات"); LegendDot(Violet, "منها خفية") }
+                    }
+                    SectionTitle("آخر 14 يوم")
+                    Panel(Modifier.fillMaxWidth()) {
+                        DailyBars(daily)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) { LegendDot(Cyan, "مسموح"); LegendDot(Danger, "محظور") }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+            // ---------------- الوجهات
+            2 -> {
+                val tr = (st?.trackers.orEmpty() + hTrackers.map { it.key }).distinct()
+                if (tr.isNotEmpty()) {
+                    item { SectionTitle("جهات التتبع (${tr.size})", Modifier.padding(horizontal = 16.dp)) }
+                    item {
+                        FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            tr.forEach { t -> Tag(t, Warn) }
+                        }
+                    }
+                }
+                if (countries.isNotEmpty()) {
+                    item { SectionTitle("الدول (آخر 30 يوم)", Modifier.padding(horizontal = 16.dp)) }
+                    val mx = countries.maxOf { it.conns }.coerceAtLeast(1)
+                    items(countries, key = { "c" + it.key }) { g ->
+                        Box(Modifier.padding(horizontal = 16.dp)) {
+                            MeterRow(g.label, "${g.conns}", g.conns.toFloat() / mx, Cyan, Fmt.bytes(g.bytes)) {
+                                Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) { CountryBadge(g.key) }
+                            }
+                        }
+                    }
+                }
+                val doms = (st?.domains.orEmpty() + hDomains.map { it.key }).distinct()
+                item { SectionTitle("النطاقات (${doms.size})", Modifier.padding(horizontal = 16.dp)) }
+                items(doms.take(150), key = { "d$it" }) { dm ->
+                    val co = Trackers.lookup(dm)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconCircle(if (co?.tracker == true) Icons.Rounded.TrackChanges else Icons.Rounded.Public, if (co?.tracker == true) Warn else Cyan, 30.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(dm, color = TextHi, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            co?.let { Text(it.name + "  •  " + it.category, color = TextLo, style = MaterialTheme.typography.labelSmall) }
+                        }
+                        TextButton(onClick = { Prefs.blockDomain(dm); toast(ctx, "انحظر $dm") }) { Text("احظر", color = Danger) }
+                    }
+                }
+            }
+            // ---------------- الاتصالات
+            else -> {
+                if (mine.isEmpty()) item {
+                    Text("ما سجلنا اتصالات لهذا التطبيق بهذه الجلسة.", color = TextLo, modifier = Modifier.padding(24.dp))
+                } else items(mine, key = { it.id }) { c -> ConnRow(c, showApp = false) { selected = c } }
+            }
         }
         item { Spacer(Modifier.height(24.dp)) }
     }
-
     selected?.let { c -> ConnSheet(c, onDismiss = { selected = null }, openApp = null) }
 }

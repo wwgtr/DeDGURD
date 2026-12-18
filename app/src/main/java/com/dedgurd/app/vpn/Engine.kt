@@ -151,7 +151,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         }
         val c = Conn(ConnLog.newId(), uid, Apps.labelForUid(svc, uid), proto, ip, port, domain,
             System.currentTimeMillis(), screenOff || bg, screenOff, fgName, if (s.onWifi) "واي فاي" else "بيانات")
-        c.setDomain(domain)
+        c.assignDomain(domain)
         if (addr != null) Geo.lookup(addr)?.let { g -> c.cc = g.cc; c.org = g.org; c.asn = g.asn }
         return c
     }

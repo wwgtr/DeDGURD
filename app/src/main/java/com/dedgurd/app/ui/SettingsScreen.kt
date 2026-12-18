@@ -3,7 +3,6 @@ package com.dedgurd.app.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,11 +19,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.dedgurd.app.data.Blocklist
+import com.dedgurd.app.data.Geo
+import com.dedgurd.app.data.History
 import com.dedgurd.app.data.Prefs
+import com.dedgurd.app.vpn.Pcap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen() {
@@ -36,53 +41,77 @@ fun SettingsScreen() {
     var downloading by remember { mutableStateOf(false) }
     var dns by remember { mutableStateOf(Prefs.upstreamDns) }
     var input by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
     val custom = remember(version) { Prefs.set(Prefs.K_DOMAINS).sorted() }
     val allow = remember(version) { Prefs.set(Prefs.K_ALLOW_DOMAINS).sorted() }
     val ips = remember(version) { Prefs.set(Prefs.K_IPS).sorted() }
-
     val adBlock = remember(version) { Prefs.adBlock }
     val blockDoh = remember(version) { Prefs.blockDoh }
     val blockQuic = remember(version) { Prefs.blockQuic }
     val blockIpv6 = remember(version) { Prefs.blockIpv6 }
     val notifyNew = remember(version) { Prefs.notifyNew }
     val notifyHidden = remember(version) { Prefs.notifyHidden }
+    val alertUpload = remember(version) { Prefs.alertUpload }
+    val alertCountry = remember(version) { Prefs.alertCountry }
+    val uploadMb = remember(version) { Prefs.uploadMb }
+    val historyDays = remember(version) { Prefs.historyDays }
+    val pcap = remember(version) { Prefs.pcap }
     val startOnBoot = remember(version) { Prefs.startOnBoot }
+    val histCount by produceState(0L, version) { value = withContext(Dispatchers.IO) { History.count() } }
+    val pcapSize = remember(version) { Pcap.file(ctx).let { if (it.exists()) it.length() else 0L } }
+
+    @Composable
+    fun Toggle(icon: androidx.compose.ui.graphics.vector.ImageVector, c: Color, t: String, sub: String?, v: Boolean, on: (Boolean) -> Unit) =
+        SettingRow(icon, c, t, sub, onClick = { on(!v) }) {
+            Switch(v, on, colors = SwitchDefaults.colors(checkedTrackColor = c, checkedThumbColor = Color.White))
+        }
+
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        item {
+            Text("الإعدادات", color = TextHi, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 14.dp))
+        }
         item {
             SectionTitle("قوة الحظر")
             Panel(Modifier.fillMaxWidth()) {
-                SettingSwitch("حظر الإعلانات والتتبع", "مع كشف CNAME المخفي (نطاق بريء يحوّل على متتبع)", adBlock) { Prefs.adBlock = it }
+                Toggle(Icons.Rounded.Flag, Mint, "حظر الإعلانات والتتبع", "مع كشف CNAME المخفي", adBlock) { Prefs.adBlock = it }
                 HorizontalDivider(color = Line)
-                SettingSwitch("منع تجاوز DNS", "يحظر DoH و DoT وخوادم DNS المعروفة، فما يگدر تطبيق يلف على الفلترة", blockDoh) { Prefs.blockDoh = it }
+                Toggle(Icons.Rounded.Dns, Cyan, "منع تجاوز DNS", "يحظر DoH و DoT ويجبر كل استعلام على الفلترة", blockDoh) { Prefs.blockDoh = it }
                 HorizontalDivider(color = Line)
-                SettingSwitch("حظر QUIC", "يجبر التطبيقات تستخدم TCP حتى نشوف اسم كل موقع (SNI). التصفح يبقى طبيعي", blockQuic) { Prefs.blockQuic = it }
+                Toggle(Icons.Rounded.Speed, Warn, "حظر QUIC", "يكشف اسم كل موقع عبر TLS. التصفح طبيعي", blockQuic) { Prefs.blockQuic = it }
                 HorizontalDivider(color = Line)
-                SettingSwitch("حظر IPv6", "يمنع أي تسرب عبر IPv6 ويجبر كل شي على IPv4", blockIpv6) { Prefs.blockIpv6 = it }
+                Toggle(Icons.Rounded.Language, Violet, "حظر IPv6", "يمنع أي تسرب ويجبر الكل على IPv4", blockIpv6) { Prefs.blockIpv6 = it }
             }
         }
         item {
             SectionTitle("التنبيهات")
             Panel(Modifier.fillMaxWidth()) {
-                SettingSwitch("تطبيق يتصل لأول مرة", "تنبيه مع زر حظر وسماح مباشر", notifyNew) { Prefs.notifyNew = it }
+                Toggle(Icons.Rounded.NotificationsActive, Mint, "تطبيق يتصل لأول مرة", "مع زر حظر وسماح", notifyNew) { Prefs.notifyNew = it }
                 HorizontalDivider(color = Line)
-                SettingSwitch("الاتصالات الخفية", "تنبيه لما تطبيق يتصل بالخلفية أو والشاشة مقفولة (مرة كل 10 دقايق لكل تطبيق)", notifyHidden) { Prefs.notifyHidden = it }
+                Toggle(Icons.Rounded.VisibilityOff, Violet, "الاتصالات الخفية", "مرة كل 10 دقايق لكل تطبيق", notifyHidden) { Prefs.notifyHidden = it }
+                HorizontalDivider(color = Line)
+                Toggle(Icons.Rounded.CloudUpload, Danger, "رفع مشبوه بالخلفية", "لما تطبيق يرفع أكثر من $uploadMb ميگا خلال 10 دقايق بالخفاء", alertUpload) { Prefs.alertUpload = it }
+                if (alertUpload) {
+                    Slider(uploadMb.toFloat(), { Prefs.uploadMb = it.toInt() }, valueRange = 1f..50f, steps = 48,
+                        colors = SliderDefaults.colors(thumbColor = Danger, activeTrackColor = Danger))
+                }
+                HorizontalDivider(color = Line)
+                Toggle(Icons.Rounded.Public, Cyan, "دولة جديدة", "لما تطبيق يتصل بدولة ما اتصل بيها قبل", alertCountry) { Prefs.alertCountry = it }
             }
         }
         item {
             SectionTitle("قائمة الإعلانات")
             Panel(Modifier.fillMaxWidth()) {
-                Text("$count نطاق" + if (updated > 0) "  •  آخر تحديث ${Fmt.full(updated)}" else "  •  القائمة الأساسية فقط",
-                    color = TextLo, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
+                SettingRow(Icons.Rounded.Shield, Mint, "$count نطاق محظور",
+                    if (updated > 0) "آخر تحديث ${Fmt.full(updated)}" else "القائمة الأساسية فقط")
                 Button(enabled = !downloading, onClick = {
                     downloading = true
                     scope.launch {
                         val r = runCatching { Blocklist.download() }
                         downloading = false
-                        Toast.makeText(ctx, r.fold({ "تم تحميل $it نطاق" }, { "فشل التحميل: ${it.message}" }), Toast.LENGTH_LONG).show()
+                        toast(ctx, r.fold({ "تم تحميل $it نطاق" }, { "فشل التحميل: ${it.message}" }))
                     }
-                }, modifier = Modifier.fillMaxWidth()) {
-                    if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
+                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Bg)
                     else Text("تحديث القائمة الآن")
                 }
             }
@@ -91,7 +120,7 @@ fun SettingsScreen() {
             SectionTitle("قواعد يدوية")
             Panel(Modifier.fillMaxWidth()) {
                 OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    placeholder = { Text("نطاق مثل ads.example.com أو IP") },
+                    placeholder = { Text("نطاق أو عنوان IP") },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                     shape = RoundedCornerShape(14.dp))
                 Spacer(Modifier.height(8.dp))
@@ -103,48 +132,93 @@ fun SettingsScreen() {
                             input = ""
                         }
                     }, colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White),
-                        modifier = Modifier.weight(1f)) { Text("احظر") }
+                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("احظر") }
                     OutlinedButton(onClick = { if (input.isNotBlank()) { Prefs.allowDomain(input); input = "" } },
-                        modifier = Modifier.weight(1f)) { Text("اسمح دائماً") }
+                        modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("اسمح دائماً") }
                 }
+                if (custom.isEmpty() && ips.isEmpty() && allow.isEmpty())
+                    Text("ما في قواعد يدوية بعد.", color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 10.dp))
             }
         }
-        items(custom) { d -> RuleRow(d, Danger, "نطاق محظور") { Prefs.toggle(Prefs.K_DOMAINS, d, false) } }
-        items(ips) { d -> RuleRow(d, Danger, "IP محظور") { Prefs.toggle(Prefs.K_IPS, d, false) } }
-        items(allow) { d -> RuleRow(d, Mint, "مسموح دائماً") { Prefs.toggle(Prefs.K_ALLOW_DOMAINS, d, false) } }
+        items(custom, key = { "cd$it" }) { d -> RuleRow(d, Danger, "نطاق محظور") { Prefs.toggle(Prefs.K_DOMAINS, d, false) } }
+        items(ips, key = { "ip$it" }) { d -> RuleRow(d, Danger, "IP محظور") { Prefs.toggle(Prefs.K_IPS, d, false) } }
+        items(allow, key = { "al$it" }) { d -> RuleRow(d, Mint, "مسموح دائماً") { Prefs.toggle(Prefs.K_ALLOW_DOMAINS, d, false) } }
         item {
             SectionTitle("DNS")
             Panel(Modifier.fillMaxWidth()) {
                 OutlinedTextField(dns, { dns = it }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("خوادم DNS") }, shape = RoundedCornerShape(14.dp),
-                    supportingText = { Text("افصل بينهم بفاصلة. مثلاً 1.1.1.1, 9.9.9.9 أو 94.140.14.14 (AdGuard)") })
-                TextButton(onClick = { Prefs.upstreamDns = dns; Toast.makeText(ctx, "انحفظ", Toast.LENGTH_SHORT).show() }) { Text("حفظ") }
-                Text("كل استعلامات DNS بالجهاز، حتى اللي التطبيقات توجهها لخادم ثاني، تنحول إجبارياً على هذي الخوادم وتنفلتر.",
-                    color = TextLo, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(6.dp))
-                Text("إذا مفعّل \"DNS الخاص\" بإعدادات الهاتف على اسم خادم يدوي، خليه \"تلقائي\" أو \"مطفأ\".",
-                    color = Warn, style = MaterialTheme.typography.bodySmall)
+                    supportingText = { Text("مثلاً 1.1.1.1, 9.9.9.9 أو 94.140.14.14") })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("كل استعلام DNS بالجهاز يتحول إجبارياً على هذي الخوادم.", color = TextLo,
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { Prefs.upstreamDns = dns; toast(ctx, "انحفظ") }) { Text("حفظ") }
+                }
+                Text("إذا \"DNS الخاص\" بالهاتف على اسم خادم يدوي، خليه تلقائي أو مطفأ.", color = Warn, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        item {
+            SectionTitle("السجل والتصدير")
+            Panel(Modifier.fillMaxWidth()) {
+                SettingRow(Icons.Rounded.History, Cyan, "السجل الدائم", "$histCount اتصال محفوظ  •  ${Fmt.bytes(History.sizeBytes(ctx))}")
+                Text("الاحتفاظ بالسجل: $historyDays يوم", color = TextLo, style = MaterialTheme.typography.bodySmall)
+                Slider(historyDays.toFloat(), { Prefs.historyDays = it.toInt() }, valueRange = 3f..90f,
+                    onValueChangeFinished = { scope.launch(Dispatchers.IO) { History.prune(Prefs.historyDays) } })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        scope.launch {
+                            val f = withContext(Dispatchers.IO) { History.exportCsv(ctx, Prefs.historyDays) }
+                            shareFile(ctx, f, "text/csv", "تصدير السجل")
+                        }
+                    }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text("تصدير CSV") }
+                    OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text("مسح السجل") }
+                }
+                HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 10.dp))
+                Toggle(Icons.Rounded.NetworkCheck, Warn, "تسجيل الحزم (PCAP)",
+                    "يسجل كل الحزم بملف يفتح بـ Wireshark. يتفعل من التشغيل الجاي للحماية", pcap) { Prefs.pcap = it }
+                if (pcapSize > 24) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("الملف الحالي: ${Fmt.bytes(pcapSize)}", color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { shareFile(ctx, Pcap.file(ctx), "application/vnd.tcpdump.pcap", "مشاركة PCAP") }) { Text("مشاركة") }
+                    }
+                }
             }
         }
         item {
             SectionTitle("عام")
             Panel(Modifier.fillMaxWidth()) {
-                SettingSwitch("تشغيل تلقائي مع الجهاز", null, startOnBoot) { Prefs.startOnBoot = it }
+                Toggle(Icons.Rounded.PowerSettingsNew, Mint, "تشغيل تلقائي مع الجهاز", null, startOnBoot) { Prefs.startOnBoot = it }
                 HorizontalDivider(color = Line)
-                Text("للحماية القصوى فعّل من إعدادات النظام: \"VPN دائم التشغيل\" و\"حظر الاتصالات بدون VPN\". هيچ حتى لو انطفى التطبيق ما يطلع ولا اتصال.",
-                    color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
-                OutlinedButton(onClick = {
+                SettingRow(Icons.Rounded.VpnLock, Cyan, "VPN دائم + حظر بدونه", "أقصى حماية: ما يطلع ولا اتصال حتى لو انطفى التطبيق", onClick = {
                     ctx.startActivity(Intent(Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }, modifier = Modifier.fillMaxWidth()) { Text("افتح إعدادات VPN بالنظام") }
-                Spacer(Modifier.height(6.dp))
-                OutlinedButton(onClick = {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/wwgtr/DeDGURD"))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }, modifier = Modifier.fillMaxWidth()) { Text("المشروع على GitHub") }
+                }) { Icon(Icons.Rounded.ChevronLeft, null, tint = TextLo) }
+                HorizontalDivider(color = Line)
+                SettingRow(Icons.Rounded.Code, Violet, "المشروع على GitHub", "wwgtr/DeDGURD", onClick = {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/wwgtr/DeDGURD")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Icon(Icons.Rounded.ChevronLeft, null, tint = TextLo) }
             }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "قاعدة الدول ومالكي الخوادم: " + (if (Geo.ready) "محملة" else "غير متوفرة") + " (iptoasn.com، ملكية عامة)",
+                color = TextLo, style = MaterialTheme.typography.labelSmall
+            )
             Spacer(Modifier.height(32.dp))
         }
     }
+
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false }, containerColor = Surface1, shape = RoundedCornerShape(24.dp),
+        title = { Text("مسح السجل الدائم؟", color = TextHi, fontWeight = FontWeight.Bold) },
+        text = { Text("راح ينمسح $histCount اتصال محفوظ نهائياً، وما يرجع.", color = TextLo) },
+        confirmButton = {
+            Button(onClick = {
+                confirmClear = false
+                scope.launch(Dispatchers.IO) { History.clear(); withContext(Dispatchers.Main) { Prefs.historyDays = Prefs.historyDays } }
+            }, colors = ButtonDefaults.buttonColors(containerColor = Danger, contentColor = Color.White)) { Text("امسح") }
+        },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("إلغاء") } }
+    )
 }
 
 @Composable

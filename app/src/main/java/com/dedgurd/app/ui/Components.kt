@@ -126,8 +126,8 @@ fun SettingSwitch(title: String, desc: String?, checked: Boolean, danger: Boolea
 fun KV(k: String, v: String, mono: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
         Text(k, color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(110.dp))
-        Text(v, color = TextHi, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
-            maxLines = 6, overflow = TextOverflow.Ellipsis)
+        Text(v, color = TextHi, style = if (mono) MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            else MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 8, overflow = TextOverflow.Ellipsis)
     }
 }
 

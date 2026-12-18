@@ -12,14 +12,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.dedgurd.app.data.Apps
 import com.dedgurd.app.data.Prefs
@@ -32,7 +44,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Apps.ensure(this)
         handle(intent)
-        setContent { DeDTheme { Root() } }
+        setContent { DeDTheme { Root(onExit = { finish() }) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -48,16 +60,25 @@ class MainActivity : ComponentActivity() {
     companion object { val openUid = MutableStateFlow(-1) }
 }
 
-/** يشغّل/يطفي الحماية مع طلب صلاحية الـ VPN أول مرة. */
 class Power(val toggle: (Boolean) -> Unit)
-
 val LocalPower = staticCompositionLocalOf { Power {} }
 
+private data class NavItem(val label: String, val icon: ImageVector)
+
+private val navItems = listOf(
+    NavItem("الرئيسية", Icons.Rounded.Shield),
+    NavItem("التطبيقات", Icons.Rounded.Apps),
+    NavItem("الاتصالات", Icons.Rounded.SwapVert),
+    NavItem("التحليل", Icons.Rounded.Insights),
+    NavItem("الإعدادات", Icons.Rounded.Tune)
+)
+
 @Composable
-private fun Root() {
+private fun Root(onExit: () -> Unit) {
     val ctx = LocalContext.current
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var detailUid by rememberSaveable { mutableIntStateOf(-1) }
+    var askExit by remember { mutableStateOf(false) }
     val open by MainActivity.openUid.collectAsState()
     LaunchedEffect(open) { if (open >= 0) { detailUid = open; MainActivity.openUid.value = -1 } }
 
@@ -80,45 +101,98 @@ private fun Root() {
     }
 
     BackHandler(enabled = detailUid >= 0) { detailUid = -1 }
+    BackHandler(enabled = detailUid < 0 && tab != 0) { tab = 0 }
+    BackHandler(enabled = detailUid < 0 && tab == 0) { askExit = true }
 
     CompositionLocalProvider(LocalPower provides power) {
-        Scaffold(
-            containerColor = Bg,
-            bottomBar = {
-                if (detailUid < 0) NavigationBar(containerColor = Surface1, tonalElevation = 0.dp) {
-                    val items = listOf(
-                        "الرئيسية" to Icons.Rounded.Shield,
-                        "التطبيقات" to Icons.Rounded.Apps,
-                        "الاتصالات" to Icons.Rounded.SwapVert,
-                        "الاستهلاك" to Icons.Rounded.DataUsage,
-                        "الإعدادات" to Icons.Rounded.Tune
-                    )
-                    items.forEachIndexed { i, (label, icon) ->
-                        NavigationBarItem(
-                            selected = tab == i, onClick = { tab = i },
-                            icon = { Icon(icon, null) },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Mint, selectedTextColor = Mint,
-                                indicatorColor = Mint.copy(alpha = 0.12f),
-                                unselectedIconColor = TextLo, unselectedTextColor = TextLo
-                            )
-                        )
+        Box(Modifier.fillMaxSize().background(Bg)) {
+            Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                AnimatedContent(
+                    targetState = if (detailUid >= 0) 100 + detailUid else tab,
+                    transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
+                    label = "screen"
+                ) { key ->
+                    Box(Modifier.fillMaxSize().padding(bottom = if (key >= 100) 0.dp else 84.dp)) {
+                        if (key >= 100) AppDetail(key - 100) { detailUid = -1 }
+                        else when (key) {
+                            0 -> HomeScreen(openApp = { detailUid = it }, goTo = { tab = it })
+                            1 -> AppsScreen(openApp = { detailUid = it })
+                            2 -> ConnScreen(openApp = { detailUid = it })
+                            3 -> InsightsScreen(openApp = { detailUid = it })
+                            else -> SettingsScreen()
+                        }
                     }
                 }
             }
-        ) { pad ->
-            Box(Modifier.padding(pad).fillMaxSize()) {
-                if (detailUid >= 0) AppDetail(detailUid) { detailUid = -1 }
-                else when (tab) {
-                    0 -> HomeScreen(openApp = { detailUid = it }, goTo = { tab = it })
-                    1 -> AppsScreen(openApp = { detailUid = it })
-                    2 -> ConnScreen(openApp = { detailUid = it })
-                    3 -> UsageScreen(openApp = { detailUid = it })
-                    else -> SettingsScreen()
+            AnimatedVisibility(
+                visible = detailUid < 0,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) { BottomNav(tab) { tab = it } }
+        }
+        if (askExit) ExitDialog(
+            running = running,
+            onDismiss = { askExit = false },
+            onExit = { askExit = false; onExit() },
+            onStopAndExit = { askExit = false; FirewallVpnService.stop(ctx); onExit() }
+        )
+    }
+}
+
+@Composable
+private fun BottomNav(selected: Int, onSelect: (Int) -> Unit) {
+    val shape = RoundedCornerShape(26.dp)
+    Row(
+        Modifier.navigationBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp).fillMaxWidth().height(64.dp)
+            .clip(shape).background(Surface1).border(1.dp, Line, shape).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        navItems.forEachIndexed { i, item ->
+            val sel = i == selected
+            val bg by animateColorAsState(if (sel) Mint.copy(alpha = 0.14f) else Color.Transparent, label = "nb")
+            val fg by animateColorAsState(if (sel) Mint else TextLo, label = "nf")
+            Box(
+                Modifier.weight(if (sel) 1.7f else 1f).height(48.dp).clip(RoundedCornerShape(18.dp)).background(bg)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(i) },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(item.icon, null, tint = fg, modifier = Modifier.size(22.dp))
+                    AnimatedVisibility(sel, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+                        Text(item.label, color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+                    }
                 }
             }
         }
     }
 }
 
+@Composable
+private fun ExitDialog(running: Boolean, onDismiss: () -> Unit, onExit: () -> Unit, onStopAndExit: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Surface1,
+        shape = RoundedCornerShape(24.dp),
+        icon = { IconCircle(Icons.Rounded.Logout, Warn, 48.dp) },
+        title = { Text("تطلع من DeDGURD؟", color = TextHi, fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                if (running) "الحماية راح تضل شغالة بالخلفية وتراقب كل الاتصالات حتى لو طلعت."
+                else "الحماية متوقفة حالياً. أي تطبيق يگدر يتصل بدون رقابة.",
+                color = TextLo
+            )
+        },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onExit, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                    Text(if (running) "خروج (الحماية تضل شغالة)" else "خروج")
+                }
+                if (running) OutlinedButton(onClick = onStopAndExit, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)) { Text("إيقاف الحماية والخروج") }
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = TextLo) }
+            }
+        }
+    )
+}
