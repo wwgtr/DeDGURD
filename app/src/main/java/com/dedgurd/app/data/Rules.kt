@@ -21,8 +21,13 @@ object Rules {
         val custom: Set<String>,
         val allow: Set<String>,
         val onWifi: Boolean,
-        val screenOn: Boolean
-    )
+        val screenOn: Boolean,
+        val bgBlocked: Set<Int> = emptySet(),
+        val trackerBlocked: Set<Int> = emptySet(),
+        val budgets: Map<Int, LongArray> = emptyMap()     // uid -> [mobileBytes, wifiBytes]
+    ) {
+        fun budgetFor(uid: Int, wifi: Boolean): Long = budgets[uid]?.get(if (wifi) 1 else 0) ?: 0L
+    }
 
     @Volatile var snap = Snap(emptyMap(), false, emptySet(), false, true, true, false, true,
         emptySet(), emptySet(), emptySet(), true, true)
@@ -58,6 +63,9 @@ object Rules {
         val blocked = HashMap<Int, String>()
         for (p in net) uidOf(p)?.let { blocked[it] = if (onWifi) "محظور على الواي فاي" else "محظور على البيانات" }
         if (!screenOn) for (p in Prefs.set(Prefs.K_SCREEN)) uidOf(p)?.let { blocked.putIfAbsent(it, "محظور عند قفل الشاشة") }
+        for (p in Policy.scheduledNow()) uidOf(p)?.let { blocked.putIfAbsent(it, "محظور حسب الجدول الزمني") }
+        val budgets = HashMap<Int, LongArray>()
+        for (b in Policy.budgets().values) uidOf(b.pkg)?.let { budgets[it] = longArrayOf(b.limitBytes(false), b.limitBytes(true)) }
         snap = Snap(
             blocked = blocked,
             lockdown = Prefs.lockdown,
@@ -70,23 +78,29 @@ object Rules {
             ips = Prefs.set(Prefs.K_IPS),
             custom = Prefs.set(Prefs.K_DOMAINS),
             allow = Prefs.set(Prefs.K_ALLOW_DOMAINS),
-            onWifi = onWifi, screenOn = screenOn
+            onWifi = onWifi, screenOn = screenOn,
+            bgBlocked = Prefs.set(Prefs.K_BG).mapNotNull(::uidOf).toSet(),
+            trackerBlocked = Prefs.set(Prefs.K_TRACKERS).mapNotNull(::uidOf).toSet(),
+            budgets = budgets
         )
     }
 
     /** سبب حظر التطبيق نفسه، أو null إذا مسموح. */
-    fun appReason(uid: Int): String? {
+    fun appReason(uid: Int, hidden: Boolean = false): String? {
         val s = snap
         if (uid == myUid) return null
         if (s.killAll) return "الإنترنت مقطوع عن الكل"
         s.blocked[uid]?.let { return it }
+        if (hidden && uid in s.bgBlocked) return "محظور لما يكون بالخلفية"
+        if (s.budgets.containsKey(uid) && Budgets.over(uid, s.onWifi))
+            return "تجاوز ميزانية البيانات اليومية (" + (if (s.onWifi) "واي فاي" else "بيانات") + ")"
         if (s.lockdown && uid >= Process.FIRST_APPLICATION_UID && uid !in s.lockAllowed) return "وضع الإغلاق"
         return null
     }
 
     /** فحص اتصال جديد حسب التطبيق والعنوان والمنفذ. */
-    fun connReason(uid: Int, ip: String, port: Int, proto: Int, v6: Boolean): String? {
-        appReason(uid)?.let { return it }
+    fun connReason(uid: Int, ip: String, port: Int, proto: Int, v6: Boolean, hidden: Boolean = false): String? {
+        appReason(uid, hidden)?.let { return it }
         val s = snap
         if (ip in s.ips) return "عنوان IP محظور"
         if (v6 && s.blockIpv6) return "IPv6 محظور"
@@ -99,10 +113,13 @@ object Rules {
     }
 
     /** فحص اسم نطاق (من DNS أو SNI). */
-    fun domainReason(domain: String): String? {
+    fun domainReason(domain: String, uid: Int = -1): String? {
         val s = snap
         val d = domain.lowercase().trimEnd('.')
         if (match(d, s.allow)) return null
+        if (uid >= 0 && uid in s.trackerBlocked) {
+            Trackers.lookup(d)?.let { c -> if (c.tracker) return "متتبع محظور بهذا التطبيق (${c.name})" }
+        }
         if (match(d, s.custom)) return "نطاق محظور يدوياً"
         if (s.blockDoh && match(d, DOH_DOMAINS)) return "منع تجاوز DNS (DoH)"
         if (s.adBlock && Blocklist.contains(d)) return "إعلانات / تتبع"

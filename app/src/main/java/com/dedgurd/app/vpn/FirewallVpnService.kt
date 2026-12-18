@@ -18,6 +18,8 @@ import androidx.core.app.ServiceCompat
 import com.dedgurd.app.DeDApp
 import com.dedgurd.app.R
 import com.dedgurd.app.data.Apps
+import com.dedgurd.app.data.Budgets
+import com.dedgurd.app.data.Policy
 import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.Foreground
 import com.dedgurd.app.data.Prefs
@@ -50,8 +52,16 @@ class FirewallVpnService : VpnService() {
         }
     }
 
+    private var lastScheduled: Set<String> = emptySet()
+
     private val tick = object : Runnable {
-        override fun run() { updateNotification(); main.postDelayed(this, 5000) }
+        override fun run() {
+            updateNotification()
+            // الجداول الزمنية: نفحص كل 5 ثواني إذا تغيرت الفترات الفعالة
+            val now = runCatching { Policy.scheduledNow() }.getOrDefault(emptySet())
+            if (now != lastScheduled) { lastScheduled = now; onRulesChanged() }
+            main.postDelayed(this, 5000)
+        }
     }
 
     override fun onCreate() {
@@ -64,6 +74,7 @@ class FirewallVpnService : VpnService() {
             addAction(Intent.ACTION_PACKAGE_REPLACED); addDataScheme("package")
         })
         scope.launch { Prefs.version.collect { onRulesChanged() } }
+        scope.launch { Budgets.version.collect { engine?.requestReevaluate() } }
         main.postDelayed(tick, 5000)
     }
 
@@ -132,7 +143,7 @@ class FirewallVpnService : VpnService() {
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "إيقاف الحماية", stop).build())
+            .apply { if (!Prefs.pinSet()) addAction(Notification.Action.Builder(null, "إيقاف الحماية", stop).build()) }
             .build()
     }
 
@@ -155,6 +166,7 @@ class FirewallVpnService : VpnService() {
 
     override fun onDestroy() {
         main.removeCallbacks(tick)
+        Budgets.save()
         runCatching { unregisterReceiver(pkgRx) }
         net.stop()
         Foreground.stop()

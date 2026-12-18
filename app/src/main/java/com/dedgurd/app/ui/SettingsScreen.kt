@@ -42,6 +42,9 @@ fun SettingsScreen() {
     var dns by remember { mutableStateOf(Prefs.upstreamDns) }
     var input by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var setPin by remember { mutableStateOf(false) }
+    var removePin by remember { mutableStateOf(false) }
+    var confirmChange by remember { mutableStateOf(false) }
     val custom = remember(version) { Prefs.set(Prefs.K_DOMAINS).sorted() }
     val allow = remember(version) { Prefs.set(Prefs.K_ALLOW_DOMAINS).sorted() }
     val ips = remember(version) { Prefs.set(Prefs.K_IPS).sorted() }
@@ -59,6 +62,9 @@ fun SettingsScreen() {
     val historyDays = remember(version) { Prefs.historyDays }
     val pcap = remember(version) { Prefs.pcap }
     val startOnBoot = remember(version) { Prefs.startOnBoot }
+    val hasPin = remember(version) { Prefs.pinSet() }
+    val lockLaunch = remember(version) { Prefs.lockOnLaunch }
+    val bio = remember(version) { Prefs.biometric }
     val histCount by produceState(0L, version) { value = withContext(Dispatchers.IO) { History.count() } }
     val pcapSize = remember(version) { Pcap.file(ctx).let { if (it.exists()) it.length() else 0L } }
 
@@ -71,6 +77,24 @@ fun SettingsScreen() {
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         item {
             Text("الإعدادات", color = TextHi, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 14.dp))
+        }
+        item {
+            SectionTitle("القفل")
+            Panel(Modifier.fillMaxWidth()) {
+                SettingRow(Icons.Rounded.Lock, Mint, if (hasPin) "الرمز مفعّل" else "قفل التطبيق برمز",
+                    if (hasPin) "إيقاف الحماية وفتح التطبيق يحتاجون الرمز" else "حتى محد يطفي الحماية أو يغيّر القواعد بدونك",
+                    onClick = { if (hasPin) confirmChange = true else setPin = true }) { Text(if (hasPin) "تغيير" else "تعيين", color = Mint) }
+                if (hasPin) {
+                    HorizontalDivider(color = Line)
+                    Toggle(Icons.Rounded.PhonelinkLock, Cyan, "اقفل عند الفتح", "يطلب الرمز كل ما تفتح التطبيق بعد 30 ثانية", lockLaunch) { Prefs.lockOnLaunch = it }
+                    if (biometricAvailable(ctx)) {
+                        HorizontalDivider(color = Line)
+                        Toggle(Icons.Rounded.Fingerprint, Violet, "البصمة", "افتح بالبصمة بدل الرمز", bio) { Prefs.biometric = it }
+                    }
+                    HorizontalDivider(color = Line)
+                    SettingRow(Icons.Rounded.LockOpen, Danger, "إزالة الرمز", null, onClick = { removePin = true })
+                }
+            }
         }
         item {
             SectionTitle("قوة الحظر")
@@ -237,6 +261,9 @@ fun SettingsScreen() {
         }
     }
 
+    if (setPin) PinSetupDialog { p -> setPin = false; if (p != null) { Prefs.setPin(p); AppLock.unlocked = true; toast(ctx, "انحفظ الرمز") } }
+    if (confirmChange) PinConfirmDialog("تغيير الرمز") { ok -> confirmChange = false; if (ok) setPin = true }
+    if (removePin) PinConfirmDialog("إزالة الرمز") { ok -> removePin = false; if (ok) { Prefs.setPin(null); toast(ctx, "انشال الرمز") } }
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false }, containerColor = Surface1, shape = RoundedCornerShape(24.dp),
         title = { Text("مسح السجل الدائم؟", color = TextHi, fontWeight = FontWeight.Bold) },

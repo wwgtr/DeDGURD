@@ -31,12 +31,13 @@ import kotlinx.coroutines.launch
 fun levelColor(l: Int): Color = when (l) { 0 -> Mint; 1 -> Cyan; 2 -> Warn; 3 -> Color(0xFFFF8A3D); else -> Danger }
 
 @Composable
-fun ScanScreen(openApp: (Int) -> Unit) {
+fun ScanScreen(openApp: (Int) -> Unit, openXray: (Long) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val result by Scanner.result.collectAsState()
     val progress by Scanner.progress.collectAsState()
-    var view by rememberSaveable { mutableIntStateOf(0) }
+    val section by com.dedgurd.app.ui.MainActivity.scanSection.collectAsState()
+    val view = (section - 1).coerceAtLeast(0)
     var showSystem by rememberSaveable { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { if (Scanner.result.value == null && Scanner.progress.value < 0) Scanner.run(ctx) }
@@ -56,9 +57,19 @@ fun ScanScreen(openApp: (Int) -> Unit) {
     LazyColumn(Modifier.fillMaxSize()) {
         item {
             Column(Modifier.padding(horizontal = 16.dp).padding(top = 14.dp)) {
-                Text("الفحص", color = TextHi, style = MaterialTheme.typography.titleLarge)
+                Text("مركز الأمان", color = TextHi, style = MaterialTheme.typography.titleLarge)
                 Text("يكشف كل شي مخفي بالجهاز والتطبيقات", color = TextLo, style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(12.dp))
+                Segmented(listOf("هل أنا مراقَب؟", "الجهاز", "التطبيقات", "الأشعة"), section, Modifier.fillMaxWidth(), scroll = true) {
+                    com.dedgurd.app.ui.MainActivity.scanSection.value = it
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        if (section == 0) { surveillanceItems(openApp); item { Spacer(Modifier.height(24.dp)) }; return@LazyColumn }
+        if (section == 3) { xrayItems(openXray); item { Spacer(Modifier.height(24.dp)) }; return@LazyColumn }
+        item {
+            Column(Modifier.padding(horizontal = 16.dp)) {
                 val shape = RoundedCornerShape(26.dp)
                 Column(Modifier.fillMaxWidth().clip(shape).background(Brush.verticalGradient(listOf(overall.copy(alpha = 0.14f), Surface1)))
                     .border(1.dp, overall.copy(alpha = 0.3f), shape).padding(18.dp)) {
@@ -94,8 +105,6 @@ fun ScanScreen(openApp: (Int) -> Unit) {
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Segmented(listOf("الجهاز", "التطبيقات"), view, Modifier.fillMaxWidth()) { view = it }
             }
         }
         if (r != null) {

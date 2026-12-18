@@ -171,6 +171,47 @@ object History {
         return out
     }
 
+    /** ملخص سلوك كل تطبيق (للكشف عن المراقبة). */
+    class Behave(val uid: Int, val app: String) {
+        var conns = 0; var hidden = 0; var hiddenUp = 0L; var screenOffUp = 0L; var night = 0
+        var beacon = 0; var dga = 0; var tunnel = 0; var notTls = 0; var directIp = 0; var upload = 0; var trackers = 0
+        var first = Long.MAX_VALUE; var last = 0L
+        val beaconTargets = LinkedHashSet<String>()
+        val countries = LinkedHashSet<String>()
+    }
+
+    fun behaviorSummary(days: Int): Map<Int, Behave> {
+        val out = HashMap<Int, Behave>()
+        if (!started) return out
+        val since = System.currentTimeMillis() - days * 86400_000L
+        val cal = Calendar.getInstance()
+        db.rawQuery("SELECT uid, app, ts, up, hidden, screen_off, flags, domain, ip, cc, tracker FROM conn WHERE ts > ? AND uid >= 10000",
+            arrayOf(since.toString())).use { c ->
+            while (c.moveToNext()) {
+                val b = out.getOrPut(c.getInt(0)) { Behave(c.getInt(0), c.getString(1) ?: "?") }
+                val ts = c.getLong(2); val up = c.getLong(3); val hid = c.getInt(4) == 1; val off = c.getInt(5) == 1
+                b.conns++; if (hid) { b.hidden++; b.hiddenUp += up }; if (off) b.screenOffUp += up
+                if (ts < b.first) b.first = ts; if (ts > b.last) b.last = ts
+                cal.timeInMillis = ts
+                if (off && cal.get(Calendar.HOUR_OF_DAY) < 6) b.night++
+                if (c.getInt(10) == 1) b.trackers++
+                c.getString(9)?.let { if (it != "--") b.countries.add(it) }
+                val fl = c.getString(6) ?: continue
+                if (Behavior.BEACON in fl) { b.beacon++; b.beaconTargets.add(c.getString(7) ?: c.getString(8) ?: "?") }
+                if (Behavior.DGA in fl) b.dga++
+                if (Behavior.TUNNEL in fl) b.tunnel++
+                if (Behavior.NOT_TLS in fl) b.notTls++
+                if (Behavior.DIRECT_IP in fl && hid) b.directIp++
+                if (Behavior.UPLOAD in fl) b.upload++
+            }
+        }
+        return out
+    }
+
+    /** أقدم سجل محفوظ (حتى نعرف كم يوم بيانات عندنا). */
+    fun oldest(): Long = if (!started) 0L else
+        db.rawQuery("SELECT MIN(ts) FROM conn", null).use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L }
+
     /** الدول اللي سبق واتصل بيها كل تطبيق (حتى ننبه على دولة جديدة). */
     fun knownCountries(): HashMap<Int, HashSet<String>> {
         val m = HashMap<Int, HashSet<String>>()

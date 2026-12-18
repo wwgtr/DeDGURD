@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.dedgurd.app.data.Blocklist
+import com.dedgurd.app.data.Budgets
 import com.dedgurd.app.data.Crash
 import com.dedgurd.app.data.Geo
 import com.dedgurd.app.data.History
@@ -15,6 +16,8 @@ class DeDApp : Application() {
         Crash.install(this)
         Prefs.init(this)
         Blocklist.init(this)
+        runCatching { Budgets.init(this) }.onFailure { Crash.error("budgets-init", it) }
+        runCatching { com.dedgurd.app.data.XRay.init(this) }.onFailure { Crash.error("xray-init", it) }
         runCatching { History.init(this) }.onFailure { Crash.error("history-init", it) }
         Thread({ runCatching { Geo.load(this) }.onFailure { Crash.error("geo", it) } }, "dedgurd-geo").apply { isDaemon = true; start() }
         val nm = getSystemService(NotificationManager::class.java)

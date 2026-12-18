@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppDetail(uid: Int, onBack: () -> Unit) {
+fun AppDetail(uid: Int, openXray: (Long) -> Unit = {}, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val version by Prefs.version.collectAsState()
     val entries by ConnLog.entries.collectAsState()
@@ -64,6 +64,16 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
     val s = remember(version) { pkgs.any { Prefs.has(Prefs.K_SCREEN, it) } }
     val allowed = remember(version) { pkgs.any { Prefs.has(Prefs.K_LOCK_ALLOW, it) } }
     val lock = remember(version) { Prefs.lockdown }
+    val bg = remember(version) { pkgs.any { Prefs.has(Prefs.K_BG, it) } }
+    val trk = remember(version) { pkgs.any { Prefs.has(Prefs.K_TRACKERS, it) } }
+    val budget = remember(version) { pkg?.let { com.dedgurd.app.data.Policy.budgets()[it] } }
+    val scheds = remember(version) { pkg?.let { com.dedgurd.app.data.Policy.schedulesFor(it) }.orEmpty() }
+    val bv by com.dedgurd.app.data.Budgets.version.collectAsState()
+    val running by com.dedgurd.app.vpn.FirewallVpnService.running.collectAsState()
+    val xrays by com.dedgurd.app.data.XRay.reports.collectAsState()
+    val lastXray = xrays.firstOrNull { it.pkg == pkg }
+    var editBudget by remember { mutableStateOf(false) }
+    var addSched by remember { mutableStateOf(false) }
     val fullyBlocked = if (lock) !allowed else (w && d)
 
     LazyColumn(Modifier.fillMaxSize()) {
@@ -95,8 +105,11 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
                         Text(if (fullyBlocked) "رجّع الاتصال" else "افصل كلياً")
                     }
                     OutlinedButton(onClick = {
-                        runCatching { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) { Text("إعدادات النظام") }
+                        if (!running) toast(ctx, "شغّل الحماية أولاً")
+                        else if (pkg != null && !com.dedgurd.app.data.XRay.start(ctx, pkg, Prefs.xrayDuration)) toast(ctx, "ما ينفتح هذا التطبيق أو أكو فحص شغال")
+                    }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.CenterFocusStrong, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("أشعة")
+                    }
                 }
                 Segmented(listOf("نظرة عامة", "النشاط", "الوجهات", "الاتصالات"), tab, Modifier.fillMaxWidth().padding(vertical = 8.dp)) { tab = it }
             }
@@ -123,6 +136,47 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
                                 SettingRow(Icons.Rounded.Bedtime, Violet, "لما الشاشة مقفولة", if (s) "محظور" else "مسموح") {
                                     Switch(!s, { on -> Prefs.edit(Prefs.K_SCREEN, pkgs, !on) })
                                 }
+                            }
+                            HorizontalDivider(color = Line)
+                            SettingRow(Icons.Rounded.VisibilityOff, Violet, "لما يكون بالخلفية", if (bg) "محظور: يتصل بس وهو ظاهر قدامك" else "مسموح") {
+                                Switch(!bg, { on -> Prefs.edit(Prefs.K_BG, pkgs, !on) })
+                            }
+                            HorizontalDivider(color = Line)
+                            SettingRow(Icons.Rounded.TrackChanges, Warn, "حظر المتتبعين داخله", if (trk) "محظورين (ممكن تتعطل ميزة تسجيل الدخول بفيسبوك مثلاً)" else "مسموحين") {
+                                Switch(trk, { on -> Prefs.edit(Prefs.K_TRACKERS, pkgs, on) })
+                            }
+                        }
+                        SectionTitle("ميزانية البيانات والجدول")
+                        Panel(Modifier.fillMaxWidth()) {
+                            if (bv < 0) Unit
+                            val usedM = com.dedgurd.app.data.Budgets.used(uid, false)
+                            val usedW = com.dedgurd.app.data.Budgets.used(uid, true)
+                            SettingRow(Icons.Rounded.DataUsage, Warn, "ميزانية يومية",
+                                if (budget == null) "بدون حد  •  اليوم: بيانات ${Fmt.bytes(usedM)}، واي فاي ${Fmt.bytes(usedW)}"
+                                else "بيانات ${Fmt.bytes(usedM)} من ${if (budget.mobileMb > 0) "${budget.mobileMb} MB" else "∞"}  •  واي فاي ${Fmt.bytes(usedW)} من ${if (budget.wifiMb > 0) "${budget.wifiMb} MB" else "∞"}",
+                                onClick = { editBudget = true }) { Icon(Icons.Rounded.ChevronLeft, null, tint = TextLo) }
+                            if (budget != null && budget.mobileMb > 0) LinearProgressIndicator(
+                                progress = { (usedM.toFloat() / (budget.mobileMb * 1048576f)).coerceIn(0f, 1f) },
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)), color = Warn, trackColor = Surface2)
+                            HorizontalDivider(color = Line, modifier = Modifier.padding(vertical = 6.dp))
+                            SettingRow(Icons.Rounded.Schedule, Cyan, "أوقات الحظر", if (scheds.isEmpty()) "ما في جدول" else "${scheds.size} فترة",
+                                onClick = { addSched = true }) { Icon(Icons.Rounded.Add, null, tint = Cyan) }
+                            scheds.forEach { sc ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(sc.label(), color = TextHi, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { com.dedgurd.app.data.Policy.removeSchedule(sc) }) { Icon(Icons.Rounded.Close, null, tint = TextLo) }
+                                }
+                            }
+                        }
+                        if (lastXray != null) {
+                            SectionTitle("آخر أشعة")
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Surface1).border(1.dp, Line, RoundedCornerShape(18.dp))
+                                .clickable { openXray(lastXray.id) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${lastXray.conns.size} اتصال  •  ${lastXray.trackers.size} متتبع  •  ${lastXray.countries.size} دولة", color = TextHi)
+                                    Text(Fmt.ago(lastXray.start), color = TextLo, style = MaterialTheme.typography.labelSmall)
+                                }
+                                ScoreRing(lastXray.score, grade(lastXray.score), 46.dp)
                             }
                         }
                     }
@@ -291,4 +345,6 @@ fun AppDetail(uid: Int, onBack: () -> Unit) {
         item { Spacer(Modifier.height(24.dp)) }
     }
     selected?.let { c -> ConnSheet(c, onDismiss = { selected = null }, openApp = null) }
+    if (editBudget && pkg != null) BudgetDialog(pkg, uid) { editBudget = false }
+    if (addSched && pkg != null) ScheduleDialog(pkg) { addSched = false }
 }

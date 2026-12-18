@@ -9,6 +9,8 @@ object Foreground {
     @Volatile var pkg: String? = null; private set
     @Volatile var uid: Int = -1; private set
     @Volatile var available = false; private set
+    /** يستدعى لما يتغير التطبيق الظاهر (حتى نقطع اتصالات التطبيقات اللي صارت بالخلفية). */
+    @Volatile var onChange: (() -> Unit)? = null
     @Volatile private var running = false
     private var thread: Thread? = null
 
@@ -47,8 +49,9 @@ object Foreground {
                             if (last != pkg) {
                                 pkg = last
                                 uid = runCatching { ctx.packageManager.getApplicationInfo(last, 0).uid }.getOrDefault(-1)
+                                onChange?.invoke()
                             }
-                        } else if (last == pkg) { pkg = null; uid = -1 }
+                        } else if (last == pkg) { pkg = null; uid = -1; onChange?.invoke() }
                     }
                     since = now - 2000
                 }

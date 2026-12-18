@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.dedgurd.app.data.Apps
 import com.dedgurd.app.data.Behavior
+import com.dedgurd.app.data.Budgets
 import com.dedgurd.app.data.Conn
 import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.Crash
@@ -62,6 +63,8 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     }
 
     fun start() {
+        Budgets.onExceeded = { uid, wifi -> requestReevaluate(); runCatching { Alerts.budget(svc, uid, wifi) } }
+        Foreground.onChange = { requestReevaluate() }
         Thread({ known = runCatching { History.knownCountries() }.getOrDefault(HashMap()) }, "dedgurd-known").apply { isDaemon = true; start() }
         readerT = Thread({ readLoop() }, "dedgurd-rx").apply { isDaemon = true; start() }
         loopT = Thread({ eventLoop() }, "dedgurd-ev").apply { isDaemon = true; start() }
@@ -229,7 +232,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val c = newConn(uid, "TCP", dstIp, t.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         runCatching { c.flags += Behavior.onConnection(c) }
-        val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6)
+        val reason = Rules.connReason(uid, dstIp, t.dstPort, Packets.TCP, ip.ver == 6, c.hidden)
         if (reason != null) {
             c.reason = reason; c.end = System.currentTimeMillis()
             ConnLog.add(c); Alerts.onConn(svc, c)
@@ -376,7 +379,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             if (ch?.ech == true) conn.domainSource = "ECH"
             if (host == null) return true
             ConnLog.domainFound(conn, host)
-            val r = Rules.domainReason(host) ?: return true
+            val r = Rules.domainReason(host, conn.uid) ?: return true
             conn.reason = r
             ConnLog.blockedLater(conn)
             abort()
@@ -550,7 +553,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         val c = newConn(uid, if (u.dstPort == 443) "QUIC" else "UDP", dstIp, u.dstPort, ipDomain[dstIp], ip.dst)
         if (c.domain != null) c.domainSource = "DNS"
         runCatching { c.flags += Behavior.onConnection(c) }
-        val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6)
+        val r = Rules.connReason(uid, dstIp, u.dstPort, Packets.UDP, ip.ver == 6, c.hidden)
         if (r != null) {
             c.reason = r; c.end = System.currentTimeMillis()
             ConnLog.add(c); Alerts.onConn(svc, c)
@@ -629,8 +632,8 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
         c.domainSource = "DNS"
         c.extra = Dns.typeName(q.type)
         runCatching { c.flags += Behavior.onDns(c, q.name, q.type) }
-        val ar = Rules.appReason(uid)
-        val dr = if (ar == null) Rules.domainReason(q.name) else null
+        val ar = Rules.appReason(uid, c.hidden)
+        val dr = if (ar == null) Rules.domainReason(q.name, uid) else null
         val reply: ByteArray? = when {
             ar != null -> { c.reason = ar; Dns.reply(query, 0, q, false, 3) }
             dr != null -> { c.reason = dr; Dns.reply(query, 0, q, true, 0) }
@@ -686,7 +689,7 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
             val a = Dns.inspect(resp, n)
             if (a != null) {
                 // كشف CNAME المخفي: نطاق بريء يحوّل على نطاق إعلانات/تتبع
-                val hit = a.cnames.firstNotNullOfOrNull { cn -> Rules.domainReason(cn)?.let { cn to it } }
+                val hit = a.cnames.firstNotNullOfOrNull { cn -> Rules.domainReason(cn, conn.uid)?.let { cn to it } }
                 if (hit != null) {
                     conn.reason = "${hit.second} (CNAME مخفي: ${hit.first})"
                     ConnLog.blockedLater(conn)
@@ -732,15 +735,18 @@ class Engine(private val svc: FirewallVpnService, pfd: ParcelFileDescriptor) {
     private fun doReevaluate() {
         upstreams = parseUpstreams()
         udpBlocked.clear()
+        val fg = Foreground.uid
+        val screenOff = !Rules.snap.screenOn
+        fun hiddenNow(uid: Int) = screenOff || (Foreground.available && fg != -1 && uid >= Process.FIRST_APPLICATION_UID && uid != fg)
         for (s in tcp.values.toList()) {
             val c = s.conn
-            val r = Rules.connReason(c.uid, s.remIp(), s.remPort(), Packets.TCP, s.v6())
-                ?: c.domain?.takeIf { c.domainSource == "SNI" || c.domainSource == "HTTP" }?.let { Rules.domainReason(it) }
+            val r = Rules.connReason(c.uid, s.remIp(), s.remPort(), Packets.TCP, s.v6(), hiddenNow(c.uid))
+                ?: c.domain?.takeIf { c.domainSource == "SNI" || c.domainSource == "HTTP" }?.let { Rules.domainReason(it, c.uid) }
             if (r != null) { c.reason = r; ConnLog.blockedLater(c); s.abort() }
         }
         for (s in udp.values.toList()) {
             val c = s.conn
-            val r = Rules.connReason(c.uid, s.remIp(), s.remPort(), Packets.UDP, s.v6())
+            val r = Rules.connReason(c.uid, s.remIp(), s.remPort(), Packets.UDP, s.v6(), hiddenNow(c.uid))
             if (r != null) { c.reason = r; ConnLog.blockedLater(c); s.close() }
         }
         ConnLog.publish(true)

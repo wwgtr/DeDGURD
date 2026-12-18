@@ -36,9 +36,11 @@ import com.dedgurd.app.data.ConnLog
 import com.dedgurd.app.data.Prefs
 import com.dedgurd.app.data.Usage
 import com.dedgurd.app.vpn.FirewallVpnService
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(openApp: (Int) -> Unit, goTo: (Int) -> Unit) {
+    val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val power = LocalPower.current
     val running by FirewallVpnService.running.collectAsState()
@@ -104,6 +106,26 @@ fun HomeScreen(openApp: (Int) -> Unit, goTo: (Int) -> Unit) {
                 Text("آخر دقيقة", color = TextLo, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                 Text("الجلسة: ↓ ${Fmt.bytes(totals.down)}   ↑ ${Fmt.bytes(totals.up)}", color = TextLo, style = MaterialTheme.typography.labelSmall)
             }
+        }
+
+        // ---------- هل جهازي مراقب؟
+        Spacer(Modifier.height(12.dp))
+        val verdict by com.dedgurd.app.data.Surveillance.verdict.collectAsState()
+        val vc = verdict?.let { levelColor(when (it.level) { 3 -> 4; 2 -> 3; 1 -> 2; else -> 0 }) } ?: Violet
+        val vs = RoundedCornerShape(22.dp)
+        Row(Modifier.fillMaxWidth().clip(vs).background(Brush.horizontalGradient(listOf(vc.copy(alpha = 0.18f), Surface1)))
+            .border(1.dp, vc.copy(alpha = 0.35f), vs).clickable {
+                MainActivity.scanSection.value = 0; goTo(3)
+                scope.launch { com.dedgurd.app.data.Surveillance.analyze(ctx) }
+            }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconCircle(Icons.Rounded.Policy, vc, 46.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("هل جهازي مراقَب؟", color = TextHi, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                Text(verdict?.title ?: "فحص شامل: صلاحيات + سلوك الشبكة + إعدادات الجهاز", color = if (verdict != null) vc else TextLo,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            }
+            Icon(Icons.Rounded.ChevronLeft, null, tint = TextLo)
         }
 
         // ---------- تحكم فوري

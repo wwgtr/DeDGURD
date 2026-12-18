@@ -18,6 +18,14 @@ object Prefs {
     const val K_DOMAINS = "custom_domains"
     const val K_ALLOW_DOMAINS = "allow_domains"
     const val K_IPS = "blocked_ips"
+    /** حظر التطبيق لما يكون بالخلفية (مو ظاهر على الشاشة). */
+    const val K_BG = "block_background"
+    /** حظر نطاقات التتبع داخل هذا التطبيق فقط. */
+    const val K_TRACKERS = "block_trackers_in_app"
+    /** ميزانيات البيانات: "pkg|mobileMB|wifiMB". */
+    const val K_BUDGETS = "budgets"
+    /** الجداول: "pkg|days(bitmask 0=الأحد)|startMin|endMin". */
+    const val K_SCHED = "schedules"
     private const val K_SEEN = "seen_uids"
 
     fun init(ctx: Context) { sp = ctx.getSharedPreferences("dedgurd", Context.MODE_PRIVATE) }
@@ -62,6 +70,55 @@ object Prefs {
     var alertUpload: Boolean get() = b("alert_upload", true); set(v) = put("alert_upload", v)
     var alertCountry: Boolean get() = b("alert_country", true); set(v) = put("alert_country", v)
     var alertSuspicious: Boolean get() = b("alert_susp", true); set(v) = put("alert_susp", v)
+
+    var xrayDuration: Int get() = i("xray_sec", 60); set(v) = putI("xray_sec", v)
+    var lockOnLaunch: Boolean get() = b("lock_launch", true); set(v) = put("lock_launch", v)
+    var biometric: Boolean get() = b("biometric", true); set(v) = put("biometric", v)
+
+    /** يستبدل كل قيم مفتاح معيّن تبدأ بـ "pkg|" بقيمة جديدة (أو يحذفها إذا null). */
+    fun replacePkgEntry(key: String, pkg: String, value: String?) {
+        val s = set(key).filterNot { it.startsWith("$pkg|") }.toMutableSet()
+        if (value != null) s.add(value)
+        sp.edit().putStringSet(key, s).apply(); bump()
+    }
+
+    fun putEntry(key: String, value: String) { val s = set(key).toMutableSet(); s.add(value); sp.edit().putStringSet(key, s).apply(); bump() }
+    fun removeEntry(key: String, value: String) { val s = set(key).toMutableSet(); s.remove(value); sp.edit().putStringSet(key, s).apply(); bump() }
+
+    // ---------------- القفل (الرمز ينحفظ مملّح ومشفّر، مو كنص)
+    fun pinSet() = sp.getString("pin_hash", null) != null
+
+    fun setPin(pin: String?) {
+        if (pin == null) { sp.edit().remove("pin_hash").remove("pin_salt").apply(); bump(); return }
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        sp.edit().putString("pin_salt", android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
+            .putString("pin_hash", hashPin(pin, salt)).putInt("pin_fail", 0).putLong("pin_until", 0).apply(); bump()
+    }
+
+    private fun hashPin(pin: String, salt: ByteArray): String {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, 120_000, 256)
+        val k = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return android.util.Base64.encodeToString(k, android.util.Base64.NO_WRAP)
+    }
+
+    /** وقت انتهاء القفل المؤقت بعد محاولات خاطئة (0 = مو مقفول). */
+    fun pinLockedUntil(): Long = sp.getLong("pin_until", 0).let { if (it > System.currentTimeMillis()) it else 0L }
+
+    /** يتحقق من الرمز. بعد 5 محاولات خاطئة يقفل 30 ثانية، وتتضاعف المدة. */
+    fun checkPin(pin: String): Boolean {
+        if (pinLockedUntil() > 0) return false
+        val salt = android.util.Base64.decode(sp.getString("pin_salt", "") ?: "", android.util.Base64.NO_WRAP)
+        val ok = java.security.MessageDigest.isEqual(
+            hashPin(pin, salt).toByteArray(), (sp.getString("pin_hash", "") ?: "").toByteArray())
+        if (ok) { sp.edit().putInt("pin_fail", 0).apply(); return true }
+        val f = sp.getInt("pin_fail", 0) + 1
+        val e = sp.edit().putInt("pin_fail", f)
+        if (f >= 5) e.putLong("pin_until", System.currentTimeMillis() + 30_000L * (1L shl minOf(f - 5, 6)))
+        e.apply()
+        return false
+    }
+
+    fun pinFails() = sp.getInt("pin_fail", 0)
 
     private fun i(k: String, def: Int) = sp.getInt(k, def)
     private fun putI(k: String, v: Int) { sp.edit().putInt(k, v).apply(); bump() }

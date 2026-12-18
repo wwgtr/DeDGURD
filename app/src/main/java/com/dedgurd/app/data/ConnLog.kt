@@ -176,6 +176,7 @@ object ConnLog {
     fun bytes(c: Conn, up: Int, down: Int) {
         c.up += up; c.down += down
         tUp += up; tDown += down; secUp += up; secDown += down
+        Budgets.add(c.uid, (up + down).toLong(), Rules.snap.onWifi)
         agg[c.uid]?.let { it.up += up; it.down += down; if (c.hidden) it.hiddenUp += up }
         dirty = true
     }

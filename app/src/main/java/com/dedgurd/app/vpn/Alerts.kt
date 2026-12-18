@@ -48,6 +48,22 @@ object Alerts {
 
     private val lastSusp = HashMap<String, Long>()
 
+    /** تطبيق خلّص ميزانية بياناته اليومية وانقطع. */
+    fun budget(ctx: Context, uid: Int, wifi: Boolean) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        val app = Apps.labelForUid(ctx, uid)
+        val open = PendingIntent.getActivity(ctx, 80000 + uid % 20000,
+            Intent(ctx, MainActivity::class.java).putExtra("uid", uid)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(ctx, DeDApp.CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("$app خلّص ميزانيته اليومية")
+            .setContentText("انقطع عن " + (if (wifi) "الواي فاي" else "بيانات الهاتف") + " لحد نص الليل")
+            .setContentIntent(open).setAutoCancel(true).build()
+        runCatching { nm.notify(80000 + uid % 20000, n) }
+    }
+
     /** سلوك مخفي خطير: نبض دوري، نفق DNS، نطاق عشوائي، بروتوكول مموّه. */
     fun suspicious(ctx: Context, c: Conn) {
         if (c.uid < Process.FIRST_APPLICATION_UID || !Prefs.alertSuspicious) return
