@@ -244,6 +244,7 @@ fun ConnSheet(c: ConnView, onDismiss: () -> Unit, openApp: ((Int) -> Unit)?) {
                 if (c.hidden) Tag(if (c.screenOff) "والشاشة مقفولة" else "بالخلفية", Violet)
                 if (c.tracker) Tag("متتبع", Warn)
                 if (c.plain) Tag("غير مشفر", Color(0xFFFF8A3D))
+                if (c.mitm) Tag("مفكوك", Warn)
                 if (c.tls?.contains("ضعيف") == true) Tag("تشفير ضعيف", Danger)
                 Tag(c.net, Cyan)
             }
@@ -271,7 +272,17 @@ fun ConnSheet(c: ConnView, onDismiss: () -> Unit, openApp: ((Int) -> Unit)?) {
                 KV("المنفذ", if (c.proto == "DNS") "53 (DNS)" else "${c.port}  ${portName(c.port)}")
                 KV("البروتوكول", c.proto)
             }
-            if (c.tls != null || c.alpn != null || c.ja3 != null || c.http != null || c.extra != null) {
+            if (c.leaks.isNotEmpty()) SheetSection("بيانات شخصية انرسلت", Icons.Rounded.Contacts, Danger) {
+                c.leaks.forEach { Text(it, color = TextHi, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium) }
+                Text("لگيناها بمحتوى الاتصال نفسه" + if (c.mitm) " (بعد فك التشفير)" else " (مرسلة بدون تشفير)", color = TextLo, style = MaterialTheme.typography.bodySmall)
+            }
+            if (c.mitmLog.isNotEmpty()) SheetSection("الطلبات المفكوكة (HTTPS)", Icons.Rounded.LockOpen, Warn) {
+                c.mitmLog.forEach { l ->
+                    Text(l, color = if (l.startsWith("←")) TextHi else TextLo, style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        modifier = Modifier.padding(vertical = 2.dp))
+                }
+            }
+            if (c.tls != null || c.alpn != null || c.ja3 != null || c.http != null || c.extra != null || c.cert != null) {
                 SheetSection(if (c.proto == "DNS") "الاستعلام" else "التشفير والطلب", Icons.Rounded.Lock,
                     if (c.plain) Color(0xFFFF8A3D) else Mint) {
                     c.tls?.let { KV("التشفير", it) }
@@ -279,6 +290,7 @@ fun ConnSheet(c: ConnView, onDismiss: () -> Unit, openApp: ((Int) -> Unit)?) {
                     c.http?.let { KV("الطلب (مكشوف)", it, mono = true) }
                     c.ua?.let { KV("User-Agent", it, mono = true) }
                     c.ja3?.let { KV("بصمة JA3", it, mono = true) }
+                    c.cert?.let { KV("الشهادة", it) }
                     c.extra?.let { KV(if (c.proto == "DNS") "النوع والرد" else "تفاصيل", it) }
                 }
             }

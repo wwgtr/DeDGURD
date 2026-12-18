@@ -108,3 +108,37 @@ private fun TimeRow(label: String, v: Int, onChange: (Int) -> Unit) {
         IconButton(onClick = { onChange((v + 30) % 1440) }) { Icon(Icons.Rounded.Add, null, tint = TextHi) }
     }
 }
+
+/** إدارة سياج النطاقات لتطبيق. */
+@Composable
+fun FenceDialog(pkg: String, e: com.dedgurd.app.data.Fence.Entry, onDismiss: () -> Unit) {
+    var add by remember { mutableStateOf("") }
+    val list = remember(e.domains.size) { synchronized(com.dedgurd.app.data.Fence) { e.domains.toList() }.sorted() }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = Surface1, shape = RoundedCornerShape(24.dp),
+        title = { Text(if (e.locked) "السياج مقفول" else "السياج يتعلم", color = TextHi, fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("الجهات المسموحة (${list.size}):", color = TextLo, style = MaterialTheme.typography.bodySmall)
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                    items(list.size) { i ->
+                        val d = list[i]
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(d, color = TextHi, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { com.dedgurd.app.data.Fence.remove(pkg, d) }) { Icon(Icons.Rounded.Close, null, tint = TextLo) }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(add, { add = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("أضف جهة") }, shape = RoundedCornerShape(12.dp))
+                    IconButton(onClick = { if (add.isNotBlank()) { com.dedgurd.app.data.Fence.allow(pkg, add.trim()); add = "" } }) { Icon(Icons.Rounded.Add, null, tint = Mint) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!e.locked) TextButton(onClick = { com.dedgurd.app.data.Fence.lockNow(pkg); onDismiss() }) { Text("اقفل الآن") }
+                    TextButton(onClick = { com.dedgurd.app.data.Fence.relearn(pkg); onDismiss() }) { Text("أعد التعلم") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("تم") } }
+    )
+}

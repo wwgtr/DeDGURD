@@ -118,12 +118,14 @@ object Lists {
     suspend fun update(): Int = withContext(Dispatchers.IO) {
         val out = StringBuilder()
         var n = 0
-        runCatching { fetch("https://urlhaus.abuse.ch/downloads/hostfile/") }.getOrNull()?.forEach { raw ->
-            val p = raw.substringBefore('#').trim().split(Regex("\\s+"))
-            if (p.size >= 2) {
-                val h = p[1].lowercase()
-                if (h.any { it.isLetter() }) out.append("d ").append(h).append('\n') else out.append("i ").append(h).append('\n')
-                n++
+        runCatching { fetch("https://urlhaus.abuse.ch/downloads/text_online/") }.getOrNull()?.forEach { raw ->
+            val l = raw.substringBefore('#').trim()
+            if ("://" in l) {
+                val h = l.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
+                if (h.isNotEmpty()) {
+                    if (h.any { it.isLetter() }) out.append("d ").append(h).append('\n') else out.append("i ").append(h).append('\n')
+                    n++
+                }
             }
         }
         runCatching { fetch("https://feodotracker.abuse.ch/downloads/ipblocklist.txt") }.getOrNull()?.forEach { raw ->

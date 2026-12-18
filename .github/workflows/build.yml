@@ -56,8 +56,14 @@ jobs:
       - name: Build threat and Tor databases
         run: |
           mkdir -p app/src/main/assets
-          curl -fsSL --retry 3 --max-time 180 https://raw.githubusercontent.com/hagezi/dns-blocklists/main/domains/tif.txt -o /tmp/tif.txt || echo "tif failed"
-          curl -fsSL --retry 3 --max-time 120 https://urlhaus.abuse.ch/downloads/hostfile/ -o /tmp/urlhaus.txt || echo "urlhaus failed"
+          for u in https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt \
+                   https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/tif.txt \
+                   https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt; do
+            curl -fsSL --retry 3 --max-time 180 "$u" -o /tmp/tif.txt && [ -s /tmp/tif.txt ] && { echo "tif from $u: $(wc -l < /tmp/tif.txt) lines"; break; } || echo "tif failed: $u"
+          done
+          for u in https://urlhaus.abuse.ch/downloads/text_online/ https://urlhaus.abuse.ch/downloads/text/; do
+            curl -fsSL --retry 3 --max-time 120 "$u" -o /tmp/urlhaus.txt && [ -s /tmp/urlhaus.txt ] && { echo "urlhaus from $u"; break; } || echo "urlhaus failed: $u"
+          done
           curl -fsSL --retry 3 --max-time 120 https://feodotracker.abuse.ch/downloads/ipblocklist.txt -o /tmp/feodo.txt || echo "feodo failed"
           curl -fsSL --retry 3 --max-time 180 "https://onionoo.torproject.org/summary?type=relay&running=true" -o /tmp/onionoo.json || echo "onionoo failed"
           python3 scripts/build_threats.py app/src/main/assets /tmp/tif.txt /tmp/urlhaus.txt /tmp/feodo.txt /tmp/onionoo.json || echo "threats build failed"

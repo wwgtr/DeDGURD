@@ -30,9 +30,16 @@ def domains_from(lines):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
+        if line.startswith("!") or line.startswith("["):
+            continue
         parts = line.split()
         host = parts[1] if len(parts) >= 2 and parts[0] in ("0.0.0.0", "127.0.0.1", "::") else parts[0]
-        host = host.lower().strip(".")
+        if "://" in host:  # رابط كامل (URLhaus)
+            host = host.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
+        host = host.split("$", 1)[0]
+        if host.startswith("||"):
+            host = host[2:]
+        host = host.rstrip("^").lower().strip(".")
         if host.startswith("*."):
             host = host[2:]
         if "." in host and host not in ("localhost",) and not host.replace(".", "").isdigit():
@@ -59,13 +66,15 @@ def main(out_dir, tif, urlhaus, feodo, onionoo):
     ips = ips_from(read(feodo))
     # URLhaus hostfile ممكن يحتوي عناوين IP بدل نطاقات
     for raw in read(urlhaus):
-        p = raw.split("#", 1)[0].split()
-        if len(p) >= 2:
-            try:
-                ip = ipaddress.ip_address(p[1])
-                if ip.version == 4: ips.add(int(ip))
-            except ValueError:
-                pass
+        line = raw.split("#", 1)[0].strip()
+        if "://" not in line:
+            continue
+        host = line.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.version == 4: ips.add(int(ip))
+        except ValueError:
+            pass
     hs = sorted(fnv(d) for d in doms)
     iv = sorted(signed32(i) for i in ips)
     with open(os.path.join(out_dir, "threats.bin"), "wb") as o:

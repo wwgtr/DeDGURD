@@ -126,24 +126,10 @@ fun SettingsScreen() {
                 Toggle(Icons.Rounded.Report, Color(0xFFFF5FA2), "سلوك مشبوه", "نبض دوري، نفق DNS، نطاقات عشوائية، بروتوكول مموّه", alertSusp) { Prefs.alertSuspicious = it }
             }
         }
-        item {
-            SectionTitle("قائمة الإعلانات")
-            Panel(Modifier.fillMaxWidth()) {
-                SettingRow(Icons.Rounded.Shield, Mint, "$count نطاق محظور",
-                    if (updated > 0) "آخر تحديث ${Fmt.full(updated)}" else "القائمة الأساسية فقط")
-                Button(enabled = !downloading, onClick = {
-                    downloading = true
-                    scope.launch {
-                        val r = runCatching { Blocklist.download() }
-                        downloading = false
-                        toast(ctx, r.fold({ "تم تحميل $it نطاق" }, { "فشل التحميل: ${it.message}" }))
-                    }
-                }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Bg)
-                    else Text("تحديث القائمة الآن")
-                }
-            }
-        }
+        item { SectionTitle("قائمة الإعلانات والتتبع"); BlocklistPanel() }
+        item { SectionTitle("الحماية من التهديدات"); ThreatPanel() }
+        item { SectionTitle("حظر الدول والشبكات"); GeoBlockPanel() }
+        item { SectionTitle("فحص HTTPS"); MitmPanel() }
         item {
             SectionTitle("قواعد يدوية")
             Panel(Modifier.fillMaxWidth()) {

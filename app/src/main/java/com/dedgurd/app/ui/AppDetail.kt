@@ -74,6 +74,12 @@ fun AppDetail(uid: Int, openXray: (Long) -> Unit = {}, onBack: () -> Unit) {
     val xrays by com.dedgurd.app.data.XRay.reports.collectAsState()
     val lastXray = xrays.firstOrNull { it.pkg == pkg }
     var editBudget by remember { mutableStateOf(false) }
+    val noLan = remember(version) { pkgs.any { Prefs.has(Prefs.K_NOLAN, it) } }
+    val mitmOn = remember(version) { pkgs.any { Prefs.has(Prefs.K_MITM, it) } }
+    val fv by com.dedgurd.app.data.Fence.version.collectAsState()
+    val fence = remember(fv, version) { pkg?.let { com.dedgurd.app.data.Fence.get(it) } }
+    val appCc = remember(version) { Prefs.set(Prefs.K_APP_CC).filter { e -> pkgs.any { e.startsWith("$it|") } }.map { it.substringAfter('|') }.toSet() }
+    var showFence by remember { mutableStateOf(false) }
     var addSched by remember { mutableStateOf(false) }
     val fullyBlocked = if (lock) !allowed else (w && d)
 
@@ -145,6 +151,45 @@ fun AppDetail(uid: Int, openXray: (Long) -> Unit = {}, onBack: () -> Unit) {
                             HorizontalDivider(color = Line)
                             SettingRow(Icons.Rounded.TrackChanges, Warn, "حظر المتتبعين داخله", if (trk) "محظورين (ممكن تتعطل ميزة تسجيل الدخول بفيسبوك مثلاً)" else "مسموحين") {
                                 Switch(trk, { on -> Prefs.edit(Prefs.K_TRACKERS, pkgs, on) })
+                            }
+                        }
+                        SectionTitle("حماية متقدمة")
+                        Panel(Modifier.fillMaxWidth()) {
+                            SettingRow(Icons.Rounded.Security, Mint, "سياج النطاقات",
+                                when {
+                                    fence == null -> "يتعلم جهات التطبيق ${Prefs.fenceDays} أيام وبعدين يمنع أي جهة جديدة"
+                                    fence.locked -> "مقفول على ${fence.domains.size} جهة. أي جهة جديدة تنحظر"
+                                    else -> "يتعلم: ${fence.domains.size} جهة لحد الآن، يقفل بعد " +
+                                        maxOf(0, Prefs.fenceDays - ((System.currentTimeMillis() - fence.since) / 86400_000L).toInt()) + " يوم"
+                                }, onClick = { if (fence != null) showFence = true }) {
+                                Switch(fence != null, { on -> pkg?.let { if (on) com.dedgurd.app.data.Fence.enable(it) else com.dedgurd.app.data.Fence.disable(it) } })
+                            }
+                            HorizontalDivider(color = Line)
+                            SettingRow(Icons.Rounded.Router, Cyan, "منع الشبكة المحلية", if (noLan) "ما يگدر يوصل للراوتر وأجهزة البيت" else "مسموح") {
+                                Switch(noLan, { on -> Prefs.edit(Prefs.K_NOLAN, pkgs, on) })
+                            }
+                            HorizontalDivider(color = Line)
+                            SettingRow(Icons.Rounded.LockOpen, Warn, "فحص HTTPS",
+                                when {
+                                    !Prefs.mitmEnabled -> "فعّل فحص HTTPS من الإعدادات أولاً"
+                                    !com.dedgurd.app.vpn.Mitm.ready() -> "نصّب الشهادة من الإعدادات أولاً"
+                                    mitmOn -> "يفك تشفير اتصالاته ويعرض كل طلب"
+                                    else -> "مطفأ"
+                                }) {
+                                Switch(mitmOn, { on -> Prefs.edit(Prefs.K_MITM, pkgs, on) }, enabled = Prefs.mitmEnabled)
+                            }
+                            val cs = (st?.countries.orEmpty() + countries.map { it.key }).distinct().filter { it != "--" }
+                            if (cs.isNotEmpty()) {
+                                HorizontalDivider(color = Line)
+                                Text("حظر دول لهذا التطبيق فقط:", color = TextLo, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    cs.forEach { cc ->
+                                        val on = cc in appCc
+                                        FilterChip(on, { pkgs.forEach { p -> Prefs.toggle(Prefs.K_APP_CC, "$p|$cc", !on) } },
+                                            label = { Text(com.dedgurd.app.data.Geo.countryName(cc)) },
+                                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Danger.copy(alpha = 0.18f), selectedLabelColor = Danger))
+                                    }
+                                }
                             }
                         }
                         SectionTitle("ميزانية البيانات والجدول")
@@ -348,4 +393,5 @@ fun AppDetail(uid: Int, openXray: (Long) -> Unit = {}, onBack: () -> Unit) {
     selected?.let { c -> ConnSheet(c, onDismiss = { selected = null }, openApp = null) }
     if (editBudget && pkg != null) BudgetDialog(pkg, uid) { editBudget = false }
     if (addSched && pkg != null) ScheduleDialog(pkg) { addSched = false }
+    if (showFence && pkg != null && fence != null) FenceDialog(pkg, fence) { showFence = false }
 }
